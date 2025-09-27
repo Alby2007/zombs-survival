@@ -1,4 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
+    console.log('[Zombs] game.js version v34 loaded');
     const GRASS_SRC = 'assets/map/map-grass.png?v=2';
     const GRASS_OOB_SRC = 'assets/map/map-grass-oob/map-grass-oob.png?v=1';
     const player = document.getElementById('player');
@@ -6,9 +7,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const tilesEl = document.getElementById('tiles');
     // Dynamic entities layer (trees, stones)
     let entitiesEl = null;
-    const gameContainer = document.querySelector('.game-container');
+    // Time-of-day fullscreen overlay
     const todOverlay = document.getElementById('tod-overlay');
-    const TOD_ENABLED = true; // enable world day/night cycle overlay
+    const TOD_ENABLED = true; // enable day/night overlay by default
     // --- Advanced Debug Flags ---
     let DEBUG_SHOW_OOB_TILES = false;   // render OOB tiles as magenta blocks (off by default)
     let DEBUG_SHOW_BOUNDS = true;      // show world bounds rectangle
@@ -33,6 +34,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const timebarBg = document.getElementById('timebar-bg');
     const timebarNight = document.getElementById('timebar-night');
     const timebarMoon = document.getElementById('timebar-moon');
+    // Landing / Save UI elements
+    const landingScreen = document.getElementById('landing-screen');
+    const landingDialog = document.getElementById('landing-dialog');
+    const inputPlayerName = document.getElementById('input-player-name');
+    const inputSaveName = document.getElementById('input-save-name');
+    const selectSave = document.getElementById('select-save');
+    const btnStartPlay = document.getElementById('btn-start-play');
+    const btnSaveGame = document.getElementById('btn-save-game');
+    // Admin console elements
+    const adminConsole = document.getElementById('admin-console');
+    const btnPauseTime = document.getElementById('btn-pause-time');
+    const btnGive999 = document.getElementById('btn-give-999');
+    const btnPlaceTree = document.getElementById('btn-place-tree');
+    const btnPlaceStone = document.getElementById('btn-place-stone');
+    const btnExportNature = document.getElementById('btn-export-nature');
+    const btnDelete = document.getElementById('btn-delete');
     // Health bar elements
     const healthbar = document.getElementById('healthbar');
     const healthbarFill = document.getElementById('healthbar-fill');
@@ -108,6 +125,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const inventory = document.getElementById('inventory');
     const buildMenu = document.getElementById('build-menu');
     const modeToggle = document.getElementById('mode-toggle');
+    // Session state
+    let gameStarted = false;
+    let currentSaveName = '';
+    let currentPlayerName = '';
+    let _autosaveTimer = null;
     // Mode: 'combat' => inventory hotkeys, 'build' => build menu hotkeys
     let mode = 'combat';
     let selectedBuildIndex = 0; // bound subset [0..8] mapping to first 9 build slots
@@ -121,12 +143,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const HELD_ICON_SRC = "assets/ui/handheld inventory/icons/inventory-pickaxe-t1.svg";
     const HELD_HANDS_SRC = "assets/ui/handheld inventory/hands/player-pickaxe-t1-2.svg";
     const HELD_CONFIG_SRC = "assets/ui/handheld inventory/held-config.json"; // optional saved config
+    // Build-mode specific hands (same size/position and mouse-follow as normal hands)
+    const BUILD_MODE_HANDS_SRC = 'EXAMPLE%20CODE/build-hands.svg';
+    // Per-mode held offsets (pixels). With matching page sizes, no special offset is needed in build mode.
+    const HELD_OFFSET_COMBAT_X_PX = 0;
+    const HELD_OFFSET_COMBAT_Y_PX = 0;
+    const HELD_OFFSET_BUILD_X_PX = 0;
+    const HELD_OFFSET_BUILD_Y_PX = 0;
+    // Per-mode pivot (percent of sprite) used as rotation center
+    const COMBAT_PIVOT_X_PCT = 50, COMBAT_PIVOT_Y_PCT = 50;
+    const BUILD_PIVOT_X_PCT = 50, BUILD_PIVOT_Y_PCT = 50; // centered for hands art
 
     // --- Build: Gold Stash placement ---
     const BUILD_STASH_ASSET = 'assets/ui/inventory/entities-gold-stash.svg';
     const BUILD_STASH_BASE_ASSET = 'assets/entity/gold-stash/gold-stash-useme.svg'; // preferred build art
     // The example SVG has internal padding; over-zoom and allow slight offsets so content fills 2x2 visually.
-    // Tune these to match the mockup look precisely (example code often applied an extra ~6–10%).
+    // Tune these to match the mockup look precisely (example code often applied an extra ~6â€“10%).
     const STASH_BASE_ASSET_CROP_SCALE_X = 1.0; // no extra crop/scale
     const STASH_BASE_ASSET_CROP_SCALE_Y = 1.0; // no extra crop/scale
     const STASH_BASE_ASSET_OFFSET_X_PCT = 0;    // centered
@@ -150,6 +182,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Melee Tower assets (base + head)
     const BUILD_MELEETOWER_BASE_ASSET = 'EXAMPLE%20CODE/melee%20tower/melee-tower-t1-base.svg';
     const BUILD_MELEETOWER_HEAD_ASSET = 'EXAMPLE%20CODE/melee%20tower/melee-tower-t1-head.svg';
+    // Melee Tower middle section asset
+    const BUILD_MELEETOWER_MIDDLE_ASSET = 'EXAMPLE%20CODE/melee%20tower/melee-tower-t1-middle.svg';
+    // Arrow Tower assets (base + head + projectile)
+    const BUILD_ARROWTOWER_BASE_ASSET = 'EXAMPLE%20CODE/arrow%20tower/arrow-tower-t1-base.svg';
+    const BUILD_ARROWTOWER_HEAD_ASSET = 'EXAMPLE%20CODE/arrow%20tower/arrow-tower-t1-head.svg';
+    const BUILD_ARROWTOWER_PROJECTILE_ASSET = 'EXAMPLE%20CODE/arrow%20tower/arrow-tower-projectile.svg';
+    // Cannon Tower assets (base + head)
+    const BUILD_CANNONTOWER_BASE_ASSET = 'EXAMPLE%20CODE/cannon/cannon-tower-t1-base.svg';
+    const BUILD_CANNONTOWER_HEAD_ASSET = 'EXAMPLE%20CODE/cannon/cannon-tower-t1-head.svg';
     // --- Build: Wall placement (1x1, costs 2 wood) ---
     const BUILD_WALL_ASSET = 'assets/ui/inventory/entities-wall.svg';
     // New wall art: prefer 'use me' file and fallback to legacy base art
@@ -159,6 +200,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const WALL_TILES_W = 1;
     const WALL_TILES_H = 1;
     const WALL_WOOD_COST = 2;
+    // Gold Mine placement cost
+    const GOLDMINE_WOOD_COST = 5;
+    const GOLDMINE_STONE_COST = 5;
+    // Mage Tower placement cost
+    const MAGE_WOOD_COST = 15;
+    const MAGE_STONE_COST = 15;
     // Wall art: no additional scaling (use full tile fill)
     const WALL_BASE_ASSET_SCALE = 1.65; // slightly reduced over-zoom for a bit smaller visual
     // Uniform over-zoom for 2x2 builds (arrow/cannon/melee/bomb/mage/goldmine/harvester/stash)
@@ -180,6 +227,15 @@ document.addEventListener('DOMContentLoaded', () => {
     function getBuildAssetsForKind(kind) {
         if (kind === 'wall') {
             return { primary: BUILD_WALL_BASE_ASSET_PRIMARY, fallback: BUILD_WALL_BASE_ASSET_FALLBACK };
+        }
+        
+        if (kind === 'arrow') {
+            // Use the new arrow tower base art directly for both ghost and placed entity
+            return { primary: BUILD_ARROWTOWER_BASE_ASSET, fallback: BUILD_ARROWTOWER_BASE_ASSET };
+        }
+        if (kind === 'cannon') {
+            // Use the new cannon tower base art directly for both ghost and placed entity
+            return { primary: BUILD_CANNONTOWER_BASE_ASSET, fallback: BUILD_CANNONTOWER_BASE_ASSET };
         }
         if (kind === 'bomb') {
             // Use the new bomb tower base art directly for both ghost and placed entity
@@ -212,6 +268,47 @@ document.addEventListener('DOMContentLoaded', () => {
     // Ghost per-cell tints overlay
     let placingGhostGrid = null; // container for per-cell tints
     let placingGhostCells = [];  // array of cell divs (size tilesW*tilesH)
+    // Optional composite overlay container for complex ghosts (e.g., melee)
+    let placingGhostComposite = null;
+    // Hint banner shown above inventory for placement tips
+    let hintBanner = null;
+    // Admin state
+    let timePaused = false;
+    let placingAdminNature = null; // 'tree'|'stone'|null
+    let adminDeleteActive = false;
+
+    function ensureHintBanner() {
+        if (hintBanner) return hintBanner;
+        const el = document.createElement('div');
+        el.id = 'hint-banner';
+        el.style.position = 'absolute';
+        el.style.left = '50%';
+        el.style.transform = 'translateX(-50%)';
+        el.style.bottom = '140px'; // above handheld inventory row
+        el.style.padding = '10px 14px';
+        el.style.background = 'rgba(0,0,0,0.6)'; // same family as map OOB tint
+        el.style.color = '#fff';
+        el.style.fontFamily = 'system-ui, sans-serif';
+        el.style.fontSize = '12px';
+        el.style.letterSpacing = '0.5px';
+        el.style.borderRadius = '6px';
+        el.style.zIndex = '9';
+        el.style.pointerEvents = 'none';
+        el.style.display = 'none';
+        if (gameMap) gameMap.appendChild(el);
+        hintBanner = el;
+        return el;
+    }
+
+    function showHintBanner(msg) {
+        const el = ensureHintBanner();
+        el.textContent = msg || '';
+        el.style.display = msg ? 'block' : 'none';
+    }
+
+    function hideHintBanner() {
+        if (hintBanner) hintBanner.style.display = 'none';
+    }
     // Placement gating constants
     const PLAYER_PLACE_MAX_TILES = 12;   // must be within 12 tiles of player
     const STASH_PLACE_MAX_TILES = 18;    // must be within 18 tiles of stash (except stash itself / harvester)
@@ -234,9 +331,16 @@ document.addEventListener('DOMContentLoaded', () => {
     let heldHandsSrc = HELD_HANDS_SRC;
 
     // Held layer transform state (percent-based for responsiveness)
-    // Canvas example draws player at 72.5px and tool at 133x62px -> width ratio ≈ 183.5% of player
-    const TOOL_W = 133; // canvas example toolWidth
-    const TOOL_H = 62;  // canvas example toolHeight
+    // Canvas example draws player at 72.5px and tool at 133x62px -> width ratio â‰ˆ 183.5% of player
+    // Intrinsic art sizes (affects aspect ratio of the held sprite container)
+    const COMBAT_TOOL_W = 133; // pickaxe approx width
+    const COMBAT_TOOL_H = 62;  // pickaxe approx height
+    // Build-hands SVG page size (approx from your editor screenshot)
+    const BUILD_TOOL_W = 76;   // hands page width (px)
+    const BUILD_TOOL_H = 182;  // hands page height (px)
+    // Active tool dimensions (switched by mode)
+    let curToolW = COMBAT_TOOL_W;
+    let curToolH = COMBAT_TOOL_H;
     let heldScalePct = 183.5; // layer width relative to player to match 133px vs 72.5px
     let heldPosXPct = 50;   // centered (legacy; not used for transform)
     let heldPosYPct = 50;   // centered (legacy; not used for transform)
@@ -257,6 +361,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Pivot inside the sprite that should sit on the orbit circle (percent of sprite size)
     let heldPivotXPct = 50; // center pivot; rotation tangent to orbit like canvas example
     let heldPivotYPct = 50; // center pivot
+    // Build-mode orbit tweak
+    const BUILD_EXTRA_ORBIT_RADIUS_PX = 12; // move hands slightly further from player in build mode
+    let _orbitRadiusBeforeModeSwap = null;
     // Drag state (deprecated)
     let heldDragEnabled = false;
     let heldDragging = false;
@@ -297,7 +404,7 @@ document.addEventListener('DOMContentLoaded', () => {
             timebarTexImg = tb;
             console.log(`[Assets] Loaded timebar texture: assets/ui/ui-time-bar.png (${timebarTexW}x${timebarTexH})`);
             // Calibrate seam now that we know the texture
-            try { calibrateTimebarSeam(); updateTimebar(performance.now()); } catch {}
+            try { calibrateTimebarSeam(); updateTimebar(performance.now()); } catch (e) { /* ignore */ }
         };
         tb.onerror = (e) => console.error('[Assets] Failed to load timebar texture:', e);
         tb.src = 'assets/ui/ui-time-bar.png';
@@ -546,7 +653,7 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Harvestable.delete(eid);
         Has.Type.delete(eid);
         // Remove from grid occupancy if present
-        try { if (entityGrid) entityGrid.removeEntity(eid); } catch {}
+        try { if (entityGrid) entityGrid.removeEntity(eid); } catch (e) { /* ignore */ }
         PositionX[eid] = undefined;
         PositionY[eid] = undefined;
         SpriteEl[eid] = undefined;
@@ -628,6 +735,8 @@ document.addEventListener('DOMContentLoaded', () => {
         updateInventoryLayout();
         // Ensure build menu sized & positioned
         updateBuildMenuLayout();
+        // Ensure admin console positioned relative to timebar
+        try { updateAdminConsoleLayout(); } catch (e) { /* ignore */ }
         // Ensure grid exists/rebuilds when tile size or world dims change
         ensureEntityGrid();
     }
@@ -896,6 +1005,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Start swing on left mouse down anywhere over the game map; hold to chain swings
     if (gameMap) {
         gameMap.addEventListener('mousedown', (e) => {
+            if (!gameStarted) return; // Allow normal form focus on landing
             if (e.button !== 0) return;
             lmbHeld = true;
             // Only swing in combat mode
@@ -904,11 +1014,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         // Ensure release is detected to stop chaining
         gameMap.addEventListener('mouseup', (e) => {
+            if (!gameStarted) return;
             if (e.button === 0) lmbHeld = false;
         });
     }
     // Fallback: capture mouseup anywhere (e.g., if cursor leaves map)
-    window.addEventListener('mouseup', (e) => { if (e.button === 0) lmbHeld = false; });
+    window.addEventListener('mouseup', (e) => { if (!gameStarted) return; if (e.button === 0) lmbHeld = false; });
 
     // --- Held layer mouse-follow (orbit) ---
     // Smoothed orbit direction to avoid jitter when mouse moves
@@ -977,7 +1088,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 swingProgress = 0;
                 // Apply one harvest hit at the end of the forward arc
                 if (!swingAppliedHit) {
-                    try { attemptHarvestHit(); } catch {}
+                    try { attemptHarvestHit(); } catch (e) { /* ignore */ }
                     swingAppliedHit = true;
                 }
             }
@@ -1055,10 +1166,10 @@ document.addEventListener('DOMContentLoaded', () => {
         addResource(yieldKind, yieldPerHit);
         // Hit feedback via sprite element
         const el = SpriteEl[bestEid];
-        if (el) { try { animateHarvestHit({ el }); } catch {} }
+        if (el) { try { animateHarvestHit({ el }); } catch (e) { /* ignore */ } }
         // Remove if depleted
         if (HarvestableHits[bestEid] <= 0) {
-            try { if (el && el.parentElement) el.parentElement.removeChild(el); } catch {}
+            try { if (el && el.parentElement) el.parentElement.removeChild(el); } catch (e) { /* ignore */ }
             // Remove from natureNodes mirror
             const idx = natureNodes.findIndex(n => n.eid === bestEid);
             if (idx >= 0) natureNodes.splice(idx, 1);
@@ -1122,7 +1233,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (typeof cfg.heldOffsetYPx === 'number') heldOffsetYPx = cfg.heldOffsetYPx;
             ensurePlayerHeldLayer();
             console.log('[Held] Loaded held-config.json');
-        } catch {}
+        } catch (e) { /* ignore */ }
     }
 
     // Render all inventory slots from the inventory model
@@ -1159,7 +1270,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!inventory || _inventoryWired) return;
         _inventoryWired = true;
         // Prevent game map swing from triggering when interacting with the inventory UI
-        try { inventory.addEventListener('mousedown', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
+        try { inventory.addEventListener('mousedown', (e) => { e.stopPropagation(); }, { passive: true }); } catch (e) { /* ignore */ }
         const slots = inventory.querySelectorAll('.inv-slot');
         slots.forEach((slotEl) => {
             // Click to select slot
@@ -1181,19 +1292,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (typeof e.dataTransfer.setDragImage === 'function') {
                         e.dataTransfer.setDragImage(slotEl, slotEl.clientWidth / 2, slotEl.clientHeight / 2);
                     }
-                } catch {}
+                } catch (e) { /* ignore */ }
             });
             slotEl.addEventListener('dragover', (e) => {
                 // Allow drop
                 e.preventDefault();
                 e.stopPropagation();
-                try { e.dataTransfer.dropEffect = 'move'; } catch {}
+                try { e.dataTransfer.dropEffect = 'move'; } catch (e) { /* ignore */ }
             });
             slotEl.addEventListener('drop', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 let fromIdx = null;
-                try { fromIdx = parseInt(e.dataTransfer.getData('text/plain') || 'NaN', 10); } catch {}
+                try { fromIdx = parseInt(e.dataTransfer.getData('text/plain') || 'NaN', 10); } catch (e) { /* ignore */ }
                 const toIdx = parseInt(slotEl.dataset.index || '0', 10) || 0;
                 if (fromIdx === null || Number.isNaN(fromIdx) || fromIdx < 0 || fromIdx >= INVENTORY_SIZE) return;
                 if (toIdx < 0 || toIdx >= INVENTORY_SIZE) return;
@@ -1235,7 +1346,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Ensure the held layer can extend beyond the player bounds without clipping
         held.style.position = 'absolute';
-        // Render just below the base layer (base > hands)
+        // Always render hands below player base so base overlays them
         held.style.zIndex = '0';
         // Elevate base layer above hands
         const baseLayer = player.querySelector('.layer.base');
@@ -1253,7 +1364,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isSwinging) {
             // easeInOutSine
             const t = 0.5 - 0.5 * Math.cos(swingProgress * Math.PI);
-            const MAX_ARC_DEG = 0.65 * 180; // ~117°
+            const MAX_ARC_DEG = 0.65 * 180; // ~117Â°
             const swingAngleDeg = (swingPhase === 'forward') ? (t * MAX_ARC_DEG) : ((1 - t) * MAX_ARC_DEG);
             const orbitAngleDeg = swingBaseDeg - swingAngleDeg; // sweep clockwise
             angleDegToUse = orbitAngleDeg;
@@ -1292,7 +1403,8 @@ document.addEventListener('DOMContentLoaded', () => {
         heldImg.style.transform = `translate(${-heldPivotXPct}%, ${-heldPivotYPct}%) rotate(${(angleDegToUse + heldAngleOffsetDeg).toFixed(2)}deg)`;
         // Match canvas aspect ratio for the tool sprite inside the outer container
         heldImg.style.width = '100%';
-        heldImg.style.height = `${(TOOL_H / TOOL_W * 100).toFixed(2)}%`;
+        heldImg.style.height = `${(curToolH / curToolW * 100).toFixed(2)}%`;
+        // Use the same background sizing/position for both pickaxe and build-hands (pages are same size)
         heldImg.style.backgroundSize = '100% 100%';
         heldImg.style.backgroundRepeat = 'no-repeat';
         heldImg.style.backgroundPosition = '0 0';
@@ -1361,9 +1473,40 @@ document.addEventListener('DOMContentLoaded', () => {
         if (valWave) valWave.textContent = String(waveLevel);
         // Days computed from world cycle anchor t0
         updateDaysUI();
+        // Update tooltip cost colors according to resources
+        try { updateBuildTooltipCosts(); } catch (e) { /* ignore */ }
     }
+    // Update build tooltips cost colors (insufficient => red)
+    function updateBuildTooltipCosts() {
+    if (!buildMenu) return;
+    const types = [
+        'wall','door','slowtrap','crafting','arrow','cannon','melee','bomb','goldmine','mage'
+    ];
+    for (const k of types) {
+        const slot = buildMenu.querySelector(`.build-slot.${k}`);
+        if (!slot) continue;
+        const wEl = slot.querySelector('.cost-wood');
+        const sEl = slot.querySelector('.cost-stone');
+        // per-kind thresholds; use existing constants where available, fallback to defaults
+        let needW = 0, needS = 0;
+        switch (k) {
+            case 'wall': needW = (typeof WALL_WOOD_COST === 'number') ? WALL_WOOD_COST : 2; break;
+            case 'door': needW = 5; needS = 5; break;
+            case 'slowtrap': needW = 5; needS = 5; break;
+            case 'crafting': needW = 10; needS = 5; break;
+            case 'arrow': needW = 5; needS = 5; break;
+            case 'cannon': needW = 15; needS = 15; break;
+            case 'melee': needW = 10; needS = 10; break;
+            case 'bomb': needW = 10; needS = 10; break;
+            case 'goldmine': needW = (typeof GOLDMINE_WOOD_COST === 'number') ? GOLDMINE_WOOD_COST : 5; needS = (typeof GOLDMINE_STONE_COST === 'number') ? GOLDMINE_STONE_COST : 5; break;
+            case 'mage': needW = (typeof MAGE_WOOD_COST === 'number') ? MAGE_WOOD_COST : 15; needS = (typeof MAGE_STONE_COST === 'number') ? MAGE_STONE_COST : 15; break;
+        }
+        if (wEl) wEl.classList.toggle('insufficient', resources.wood < needW);
+        if (sEl) sEl.classList.toggle('insufficient', resources.stone < needS);
+    }
+}
 
-    function updateDaysUI() {
+function updateDaysUI() {
         if (!valDays) return;
         const nowWall = Date.now();
         if (t0 === null) { valDays.textContent = '1'; return; }
@@ -1380,7 +1523,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateResourceUI();
     }
     function addResource(kind, delta) {
-        if (!resources.hasOwnProperty(kind)) return;
+        if (!Object.prototype.hasOwnProperty.call(resources, kind)) return;
         resources[kind] = Math.max(0, Math.floor((resources[kind] || 0) + (delta || 0)));
         updateResourceUI();
     }
@@ -1417,7 +1560,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 };
             },
             setHeldAngleOffset: (deg) => { if (typeof deg === 'number') heldAngleOffsetDeg = deg; ensurePlayerHeldLayer(); return heldAngleOffsetDeg; },
-            nudgeHeldAngleOffset: (d=0) => { heldAngleOffsetDeg += d; ensurePlayerHeldLayer(); return heldAngleOffsetDeg; },
+            nudgeHeldAngleOffset: (d = 0) => { heldAngleOffsetDeg += d; ensurePlayerHeldLayer(); return heldAngleOffsetDeg; },
             getHeldParams: () => ({
                 radius: heldOrbitRadiusPx,
                 pivotX: heldPivotXPct,
@@ -1434,7 +1577,7 @@ document.addEventListener('DOMContentLoaded', () => {
             },
             setHeldRadius: (r) => { if (typeof r === 'number') heldOrbitRadiusPx = r; ensurePlayerHeldLayer(); return heldOrbitRadiusPx; },
         });
-    } catch {}
+    } catch (e) { /* ignore */ }
 
     // No auto-detection of segments per repeat; using constant TIMEBAR_SEGMENTS_PER_REPEAT for stability
 
@@ -1480,12 +1623,39 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (i === selectedInvIndex) el.classList.add('selected'); // keep visual; could also dim if desired
             });
             setSelectedBuild(selectedBuildIndex);
+            // Swap to build-mode hands art and cache-bust so recent edits load immediately
+            heldHandsSrc = `${BUILD_MODE_HANDS_SRC}?v=${Date.now()}`;
+            heldOffsetXPx = HELD_OFFSET_BUILD_X_PX;
+            heldOffsetYPx = HELD_OFFSET_BUILD_Y_PX;
+            // Use the same container aspect as pickaxe so visual size matches
+            curToolW = COMBAT_TOOL_W; curToolH = COMBAT_TOOL_H;
+            heldPivotXPct = BUILD_PIVOT_X_PCT; heldPivotYPct = BUILD_PIVOT_Y_PCT;
+            // Rotate build-hands sprite by exactly 90Â° clockwise relative to the mouse
+            heldAngleOffsetDeg = 90;
+            // Increase orbit radius slightly in build mode
+            _orbitRadiusBeforeModeSwap = heldOrbitRadiusPx;
+            heldOrbitRadiusPx = Math.round((_orbitRadiusBeforeModeSwap || 0) + BUILD_EXTRA_ORBIT_RADIUS_PX);
+            ensurePlayerHeldLayer();
         } else {
             // Clear build selection highlight if any
             const bSlots = buildMenu ? buildMenu.querySelectorAll('.build-slot') : [];
             bSlots.forEach(el => el.classList.remove('selected'));
             // Cancel any active placement when leaving build mode
-            try { cancelPlacement(); } catch {}
+            try { cancelPlacement(); } catch (e) { /* ignore */ }
+            // Restore equipped hands art and offsets for combat mode
+            heldOffsetXPx = HELD_OFFSET_COMBAT_X_PX;
+            heldOffsetYPx = HELD_OFFSET_COMBAT_Y_PX;
+            // Use combat tool intrinsic aspect and pivot
+            curToolW = COMBAT_TOOL_W; curToolH = COMBAT_TOOL_H;
+            heldPivotXPct = COMBAT_PIVOT_X_PCT; heldPivotYPct = COMBAT_PIVOT_Y_PCT;
+            // Combat tools (e.g., pickaxe) require a 90Â° angle offset to face the mouse
+            heldAngleOffsetDeg = 90;
+            // Restore orbit radius from before entering build mode
+            if (_orbitRadiusBeforeModeSwap !== null) {
+                heldOrbitRadiusPx = _orbitRadiusBeforeModeSwap;
+                _orbitRadiusBeforeModeSwap = null;
+            }
+            equipFromSelected();
         }
     }
 
@@ -1581,7 +1751,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const centerMod = ((centerX % repeatW) + repeatW) % repeatW;
         timebarSeamOffsetPx = Math.round(bestIndex - centerMod);
         // Force an immediate update to apply the new alignment
-        try { updateTimebar(performance.now()); } catch {}
+        try { updateTimebar(performance.now()); } catch (e) { /* ignore */ }
     }
 
     function updateTilesPosition() {
@@ -1606,6 +1776,19 @@ document.addEventListener('DOMContentLoaded', () => {
         // Translate entities layer by camera world offset so world-positioned nodes render correctly
         if (entitiesEl) {
             entitiesEl.style.transform = `translate3d(${-worldX}px, ${-worldY}px, 0)`;
+        }
+        // Landing preview: render normal grass and skip OOB work entirely
+        if (!gameStarted) {
+            for (const t of tiles) {
+                if (!t) continue;
+                try { if (t.classList) t.classList.remove('oob'); } catch (e) { /* ignore */ }
+                if (t.style.display !== 'block') t.style.display = 'block';
+                if (t.style.backgroundImage !== `url("${GRASS_SRC}")`) {
+                    t.style.backgroundImage = `url('${GRASS_SRC}')`;
+                }
+                t.style.backgroundColor = 'transparent';
+            }
+            return;
         }
 
         // World rectangle's top-left relative to screen = (-worldX, -worldY) plus our layer shift
@@ -1870,11 +2053,13 @@ document.addEventListener('DOMContentLoaded', () => {
             crosshair.style.display = DEBUG_SHOW_BOUNDS ? 'block' : 'none';
         }
 
-        // Update HUD
-        if (debugHud) {
+        // Update HUD only during gameplay
+        if (gameStarted && debugHud) {
             debugHud.textContent = `worldX=${worldX.toFixed(1)} worldY=${worldY.toFixed(1)} | baseCol=${baseCol} baseRow=${baseRow} | OOB tiles in grid=${oobCount} | F1 OOB:${DEBUG_SHOW_OOB_TILES ? 'ON' : 'OFF'} F2 Bounds:${DEBUG_SHOW_BOUNDS ? 'ON' : 'OFF'} | snap=${BOUND_SNAP_MODE}`;
             debugHud.style.whiteSpace = 'pre-line';
-            debugHud.style.display = 'block'; // Make sure it's visible
+            debugHud.style.display = 'block';
+        } else if (debugHud) {
+            debugHud.style.display = 'none';
         }
     }
 
@@ -1910,7 +2095,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const _sz = getGridSizeForType(placingKind || 'wall');
                 rebuildGhostCells(_sz.width, _sz.height);
             }
-        } catch {}
+        } catch (e) { /* ignore */ }
     });
 
     function recomputeInputDir() {
@@ -1928,8 +2113,20 @@ document.addEventListener('DOMContentLoaded', () => {
         inputDir.y = y / len;
     }
 
+    // Helper: are we typing into a form control/contenteditable?
+    function isTypingTarget(el) {
+        if (!el) return false;
+        const t = el.tagName;
+        if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+        return !!el.isContentEditable;
+    }
+
     // Handle keydown events
     window.addEventListener('keydown', (e) => {
+        // Do not handle game hotkeys while on landing or while typing in inputs
+        if (!gameStarted || document.body.classList.contains('landing-active') || isTypingTarget(e.target)) {
+            return;
+        }
         const key = e.key.toLowerCase();
         if (keys.hasOwnProperty(key)) {
             const beforeAny = (keys.w || keys.a || keys.s || keys.d);
@@ -1956,12 +2153,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (crosshair) crosshair.style.display = DEBUG_SHOW_BOUNDS ? 'block' : 'none';
             e.preventDefault();
         } else if (e.key === 'F3') {
-            // quick state dump
-            console.log(`[State] worldX=${worldX} worldY=${worldY} tileSize=${tileSize} viewportCols=${viewportCols} viewportRows=${viewportRows}`);
+            // Toggle Admin Console visibility
+            if (adminConsole) {
+                const visible = adminConsole.style.display !== 'none';
+                adminConsole.style.display = visible ? 'none' : 'grid';
+                if (!visible) { try { updateAdminConsoleLayout(); } catch (e) { /* ignore */ } }
+            }
             e.preventDefault();
         } else if (key === 'r') {
-            // Rotate ghost 90 degrees when in placement mode (for directional buildings)
-            if (placingActive) {
+            // Rotate ghost 90 degrees when placing ONLY the melee tower
+            if (placingActive && placingKind === 'melee') {
                 placingYawDeg = (placingYawDeg + 90) % 360;
                 updateGhostRotation();
                 e.preventDefault();
@@ -2018,6 +2219,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Handle keyup events
     window.addEventListener('keyup', (e) => {
+        // Do not handle game hotkeys while on landing or while typing in inputs
+        if (!gameStarted || document.body.classList.contains('landing-active') || isTypingTarget(e.target)) {
+            return;
+        }
         const key = e.key.toLowerCase();
         if (keys.hasOwnProperty(key)) {
             keys[key] = false;
@@ -2107,17 +2312,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Update tile layer offset
         updateTilesPosition();
-        try { if (placingActive) updateBuildEdgeOverlays(); } catch {}
+        try { if (placingActive) updateBuildEdgeOverlays(); } catch (e) { /* ignore */ }
 
         // Update minimap dot position
         updateMinimapPosition();
 
-        // Update time bar animation (scroll only; bar visuals unaffected by TOD)
-        updateTimebar(now);
-        // Update fullscreen world day/night overlay using wall clock
-        updateWorldTOD(Date.now());
-        // Update resource-derived readouts (days)
-        updateDaysUI();
+        // Update time and day/night only if not paused
+        if (!timePaused) {
+            // Update time bar animation (scroll only; bar visuals unaffected by TOD)
+            updateTimebar(now);
+            // Update fullscreen world day/night overlay using wall clock
+            updateWorldTOD(Date.now());
+            // Update resource-derived readouts (days)
+            updateDaysUI();
+        }
         // Update swing animation, then update held orbit and apply transform
         updateSwing();
         updateHeldOrbit();
@@ -2317,16 +2525,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const SCROLL_REPEATS_PER_CYCLE = 3; // number of texture repeats per full cycle for visible motion
     const FADE_MS = 10_000;   // base fade segment size (10s) used in piecewise mapping
     let t0 = null; // anchor set post-layout; treat as 0 until anchored
+    // Preserve world-day elapsed time across saves/loads
+    let savedTodElapsedMs = null;
 
     // Smoothstep easing helper for 0..1
     function smooth01(t) { return t <= 0 ? 0 : t >= 1 ? 1 : (t * t * (3 - 2 * t)); }
 
     function getCycleState(nowMs) {
         // Schedule: 120s total with 10s sunrise and 10s sunset
-        // 0–10s: sunrise (fade 1 -> 0)
-        // 10–60s: day (0)
-        // 60–70s: sunset (fade 0 -> 1)
-        // 70–120s: night (1)
+        // 0â€“10s: sunrise (fade 1 -> 0)
+        // 10â€“60s: day (0)
+        // 60â€“70s: sunset (fade 0 -> 1)
+        // 70â€“120s: night (1)
         const anchor = (t0 === null) ? nowMs : t0;
         const elapsed = ((nowMs - anchor) % CYCLE_MS + CYCLE_MS) % CYCLE_MS;
         const s = elapsed / 1000;
@@ -2396,6 +2606,48 @@ document.addEventListener('DOMContentLoaded', () => {
     // Smoothed world darkening to avoid flicker in twilight
     let _todAlpha = 0; // smoothed 0..1 darkness factor
     let _todLastMs = 0;
+    // Night-warning UI and phase tracking
+    let _lastTODPhaseName = null; // 'sunrise' | 'day' | 'sunset' | 'night'
+    let _nightWarnEl = null;
+    let _nightWarnTimer = null;
+    function ensureNightWarningEl() {
+        if (_nightWarnEl) return _nightWarnEl;
+        const el = document.createElement('div');
+        el.id = 'night-warning';
+        el.style.position = 'absolute';
+        el.style.left = '50%';
+        // Between center and top of the screen
+        el.style.top = '25%';
+        el.style.transform = 'translateX(-50%)';
+        el.style.color = '#fff';
+        el.style.fontFamily = 'system-ui, sans-serif';
+        el.style.fontSize = '18px';
+        el.style.letterSpacing = '0.3px';
+        el.style.textAlign = 'center';
+        el.style.textShadow = '0 2px 6px rgba(0,0,0,0.6)';
+        el.style.padding = '8px 12px';
+        el.style.background = 'rgba(0,0,0,0.25)';
+        el.style.borderRadius = '8px';
+        el.style.zIndex = '9';
+        el.style.pointerEvents = 'none';
+        el.style.display = 'none';
+        const parent = gameMap || document.body;
+        parent.appendChild(el);
+        _nightWarnEl = el;
+        return el;
+    }
+    function showNightWarning() {
+        const el = ensureNightWarningEl();
+        el.textContent = 'Night is fast approaching, you should probably get to safety...';
+        el.style.display = 'block';
+        // Auto-hide after 6 seconds
+        if (_nightWarnTimer) { clearTimeout(_nightWarnTimer); _nightWarnTimer = null; }
+        _nightWarnTimer = setTimeout(() => { try { hideNightWarning(); } catch (e) { /* ignore */ } }, 6000);
+    }
+    function hideNightWarning() {
+        if (_nightWarnEl) _nightWarnEl.style.display = 'none';
+        if (_nightWarnTimer) { clearTimeout(_nightWarnTimer); _nightWarnTimer = null; }
+    }
     function updateWorldTOD(nowMs) {
         if (!TOD_ENABLED || !todOverlay) return;
         const st = getCycleState(nowMs);
@@ -2433,7 +2685,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Extract previous numeric alpha if present
         let prevA = null;
         if (prevBg && prevBg.startsWith('rgba')) {
-            const m = prevBg.match(/rgba\(0,\s*0,\s*0,\s*([0-9]*\.?[0-9]+)\)/i);
+            const m = prevBg.match(/rgba\\(0,\\s*0,\\s*0,\\s*([0-9]*\\.?[0-9]+)\\)/i);
             if (m) prevA = parseFloat(m[1]);
         }
         if (prevA === null || Math.abs(prevA - overlayAlpha) > EPS) {
@@ -2609,6 +2861,60 @@ document.addEventListener('DOMContentLoaded', () => {
         // Center container width
         const totalW = 11 * slot + 10 * gap;
         buildMenu.style.width = `${totalW}px`;
+        // Ensure stash-first gating visuals are applied after layout updates
+        try { updateBuildMenuGating(); } catch (e) { /* ignore */ }
+    }
+
+    // Disable all build slots except Stash until the first stash is placed
+    function updateBuildMenuGating() {
+        if (!buildMenu) return;
+        const slots = buildMenu.querySelectorAll('.build-slot');
+        slots.forEach((el) => {
+            const isStash = el.classList.contains('stash');
+            if (!stashPlaced) {
+                // Only Stash is enabled at start
+                if (isStash) {
+                    el.classList.remove('disabled');
+                    el.removeAttribute('aria-disabled');
+                    el.style.pointerEvents = 'auto';
+                    // Clear any forced disabled visuals
+                    el.style.opacity = '';
+                    el.style.filter = '';
+                } else {
+                    el.classList.add('disabled');
+                    el.setAttribute('aria-disabled', 'true');
+                    // Keep pointer events so hover tooltips still work
+                    el.style.pointerEvents = 'auto';
+                    // Force visible grey-out inline to ensure effect
+                    el.style.opacity = '0.45';
+                    el.style.filter = 'grayscale(1) brightness(0.75)';
+                }
+            } else {
+                // After stash placed, stash remains disabled; others enabled
+                if (isStash) {
+                    el.classList.add('disabled');
+                    el.setAttribute('aria-disabled', 'true');
+                    // Keep pointer events so hover tooltips still work
+                    el.style.pointerEvents = 'auto';
+                    // Force visible grey-out inline to ensure effect
+                    el.style.opacity = '0.45';
+                    el.style.filter = 'grayscale(1) brightness(0.75)';
+                } else {
+                    el.classList.remove('disabled');
+                    el.removeAttribute('aria-disabled');
+                    el.style.pointerEvents = 'auto';
+                    // Clear any forced disabled visuals
+                    el.style.opacity = '';
+                    el.style.filter = '';
+                }
+            }
+        });
+        // Debug log to verify gating ran
+        try {
+            const disabled = buildMenu.querySelectorAll('.build-slot.disabled').length;
+            const total = buildMenu.querySelectorAll('.build-slot').length;
+            console.log(`[BuildMenu] Gating applied. stashPlaced=${stashPlaced} disabled=${disabled}/${total}`);
+        } catch (e) { /* ignore */ }
     }
 
     // --- Build interactions (stash placement) ---
@@ -2617,11 +2923,11 @@ document.addEventListener('DOMContentLoaded', () => {
         // Shield: prevent map placement when interacting with the build menu UI
         if (!buildMenu._shielded) {
             buildMenu._shielded = true;
-            try { buildMenu.addEventListener('mousedown', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
-            try { buildMenu.addEventListener('pointerdown', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
-            try { buildMenu.addEventListener('touchstart', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
+            try { buildMenu.addEventListener('mousedown', (e) => { e.stopPropagation(); }, { passive: true }); } catch (e) { /* ignore */ }
+            try { buildMenu.addEventListener('pointerdown', (e) => { e.stopPropagation(); }, { passive: true }); } catch (e) { /* ignore */ }
+            try { buildMenu.addEventListener('touchstart', (e) => { e.stopPropagation(); }, { passive: true }); } catch (e) { /* ignore */ }
             // Also stop context menu from triggering cancel/placement under the menu
-            try { buildMenu.addEventListener('contextmenu', (e) => { e.stopPropagation(); }, { passive: false }); } catch {}
+            try { buildMenu.addEventListener('contextmenu', (e) => { e.stopPropagation(); }, { passive: false }); } catch (e) { /* ignore */ }
         }
         // Click on Stash slot initiates placement in build mode
         const stashSlot = buildMenu.querySelector('.build-slot.stash');
@@ -2645,6 +2951,7 @@ document.addEventListener('DOMContentLoaded', () => {
             wallSlot.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (mode !== 'build') setMode('build');
+                if (!stashPlaced) { showHintBanner('Place your Gold Stash first'); return; }
                 beginPlacementWall();
                 // Visual highlight for wall selection
                 const all = buildMenu.querySelectorAll('.build-slot');
@@ -2663,6 +2970,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 slot.addEventListener('click', (e) => {
                     e.stopPropagation();
                     if (mode !== 'build') setMode('build');
+                    if (!stashPlaced) { showHintBanner('Place your Gold Stash first'); return; }
                     beginPlacementKind(kind);
                     const all = buildMenu.querySelectorAll('.build-slot');
                     all.forEach(el => el.classList.remove('selected'));
@@ -2678,9 +2986,50 @@ document.addEventListener('DOMContentLoaded', () => {
                 updatePlacementGhostFromMouse(e);
             });
             gameMap.addEventListener('mousedown', (e) => {
+                if (!gameStarted) return;
+                // Admin delete mode: click to delete closest entity (player-placed build or any nature)
+                if (adminDeleteActive) {
+                    const rect = gameMap.getBoundingClientRect();
+                    const localX = e.clientX - rect.left;
+                    const localY = e.clientY - rect.top;
+                    const wx = worldX + Math.max(0, Math.min(rect.width, localX));
+                    const wy = worldY + Math.max(0, Math.min(rect.height, localY));
+                    let best = null; let bestDist = 1e9; let bestKind = null;
+                    // Consider buildings (player placed)
+                    for (const b of buildings) {
+                        if (!b || typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+                        const dx = wx - b.x; const dy = wy - b.y;
+                        const core = ColliderCoreR[b.eid] || Math.max(tileSize, tileSize);
+                        const d = Math.hypot(dx, dy);
+                        if (d < core * 1.1 && d < bestDist) { best = b; bestDist = d; bestKind = 'build'; }
+                    }
+                    // Consider nature (allow delete for any tree/stone)
+                    for (const n of natureNodes) {
+                        if (!n || typeof n.x !== 'number' || typeof n.y !== 'number') continue;
+                        const dx = wx - n.x; const dy = wy - n.y;
+                        const core = n.coreR || Math.max(tileSize, tileSize);
+                        const d = Math.hypot(dx, dy);
+                        if (d < core * 1.1 && d < bestDist) { best = n; bestDist = d; bestKind = 'nature'; }
+                    }
+                    if (best) {
+                        if (bestKind === 'build') {
+                            try { if (best.el && best.el.parentElement) best.el.parentElement.removeChild(best.el); } catch (e) { /* ignore */ }
+                            try { if (best.eid) ecsDestroyEntity(best.eid); } catch (e) { /* ignore */ }
+                            const idx = buildings.indexOf(best);
+                            if (idx >= 0) buildings.splice(idx, 1);
+                        } else if (bestKind === 'nature') {
+                            try { if (best.el && best.el.parentElement) best.el.parentElement.removeChild(best.el); } catch (e) { /* ignore */ }
+                            try { if (best.eid) ecsDestroyEntity(best.eid); } catch (e) { /* ignore */ }
+                            const i2 = natureNodes.indexOf(best);
+                            if (i2 >= 0) natureNodes.splice(i2, 1);
+                        }
+                        e.preventDefault();
+                        return;
+                    }
+                }
                 if (!placingActive) return;
                 // Safety: ignore clicks coming from within the build menu UI
-                try { if (buildMenu && e.target && buildMenu.contains(e.target)) { e.stopPropagation(); e.preventDefault(); return; } } catch {}
+                try { if (buildMenu && e.target && buildMenu.contains(e.target)) { e.stopPropagation(); e.preventDefault(); return; } } catch (e) { /* ignore */ }
                 if (e.button === 2) { cancelPlacement(); e.preventDefault(); return; }
                 if (e.button !== 0) return;
                 // Left click to place if valid
@@ -2704,8 +3053,47 @@ document.addEventListener('DOMContentLoaded', () => {
                                 placingGhost.style.outline = '2px solid rgba(255, 0, 0, 0.95)';
                                 setTimeout(() => { if (placingGhost) placingGhost.style.outline = old; }, 180);
                             }
-                        } catch {}
+                        } catch (e) { /* ignore */ }
+                        try { updateBuildTooltipCosts(); } catch (e) { /* ignore */ }
                     }
+                } else if (placingKind === 'goldmine' && placingValid) {
+                    // Require 5 wood and 5 stone for Gold Mine
+                    if (resources.wood >= GOLDMINE_WOOD_COST && resources.stone >= GOLDMINE_STONE_COST) {
+                        placeGoldmineAt(placingSnapX, placingSnapY);
+                        addResource('wood', -GOLDMINE_WOOD_COST);
+                        addResource('stone', -GOLDMINE_STONE_COST);
+                        // keep placement active for consecutive mines
+                    } else {
+                        console.warn('[Build] Not enough resources to place Gold Mine. Need 5 wood and 5 stone.');
+                        try {
+                            if (placingGhost) {
+                                const old = placingGhost.style.outline;
+                                placingGhost.style.outline = '2px solid rgba(255, 0, 0, 0.95)';
+                                setTimeout(() => { if (placingGhost) placingGhost.style.outline = old; }, 180);
+                            }
+                        } catch (e) { /* ignore */ }
+                        try { updateBuildTooltipCosts(); } catch (e) { /* ignore */ }
+                    }
+                } else if (placingKind === 'mage' && placingValid) {
+                    // Require 15 wood and 15 stone for Mage Tower
+                    if (resources.wood >= MAGE_WOOD_COST && resources.stone >= MAGE_STONE_COST) {
+                        placeMageAt(placingSnapX, placingSnapY);
+                        addResource('wood', -MAGE_WOOD_COST);
+                        addResource('stone', -MAGE_STONE_COST);
+                    } else {
+                        console.warn('[Build] Not enough resources to place Mage Tower. Need 15 wood and 15 stone.');
+                        try {
+                            if (placingGhost) {
+                                const old = placingGhost.style.outline;
+                                placingGhost.style.outline = '2px solid rgba(255, 0, 0, 0.95)';
+                                setTimeout(() => { if (placingGhost) placingGhost.style.outline = old; }, 180);
+                            }
+                        } catch (e) { /* ignore */ }
+                        try { updateBuildTooltipCosts(); } catch (e) { /* ignore */ }
+                    }
+                } else if (placingValid && placingAdminNature && (placingKind === 'tree' || placingKind === 'stone')) {
+                    placeAdminNatureAt(placingKind, placingSnapX, placingSnapY);
+                    // keep placement active for consecutive admin placements
                 } else if (placingValid && placingKind) {
                     // Generic kinds place at zero cost for now
                     placeKindAt(placingKind, placingSnapX, placingSnapY);
@@ -2713,18 +3101,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 e.preventDefault();
             });
-            // Right-click cancel context menu
+            // Suppress native context menu over the game map always; cancel placement if active
             gameMap.addEventListener('contextmenu', (e) => {
-                if (placingActive) { cancelPlacement(); e.preventDefault(); }
+                if (!gameStarted) return;
+                if (placingActive) { try { cancelPlacement(); } catch (e) { /* ignore */ } }
+                e.preventDefault();
             });
             // Global safety: right-click anywhere cancels placement and suppresses context menu while placing
             if (!window._globalPlacementRmbWired) {
                 window._globalPlacementRmbWired = true;
                 window.addEventListener('mousedown', (e) => {
+                    if (!gameStarted) return;
                     if (!placingActive) return;
-                    if (e.button === 2) { try { cancelPlacement(); } catch {} e.preventDefault(); }
+                    if (e.button === 2) { try { cancelPlacement(); } catch (e) { /* ignore */ } e.preventDefault(); }
                 });
                 window.addEventListener('contextmenu', (e) => {
+                    if (!gameStarted) return;
                     if (!placingActive) return;
                     e.preventDefault();
                 });
@@ -2812,7 +3204,7 @@ document.addEventListener('DOMContentLoaded', () => {
             style.textContent = `@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`;
             document.head.appendChild(style);
             _spinCssInjected = true;
-        } catch {}
+        } catch (e) { /* ignore */ }
     }
 
     function ensureGhostEl() {
@@ -2840,6 +3232,15 @@ document.addEventListener('DOMContentLoaded', () => {
         sprite.style.backgroundSize = 'cover';
         sprite.style.pointerEvents = 'none';
         el.appendChild(sprite);
+        // Composite overlay container for layered ghosts (e.g., melee)
+        const composite = document.createElement('div');
+        composite.className = 'ghost-composite';
+        composite.style.position = 'absolute';
+        composite.style.left = '0px';
+        composite.style.top = '0px';
+        composite.style.pointerEvents = 'none';
+        composite.style.zIndex = '1';
+        el.appendChild(composite);
         // Per-cell overlay container (overlays the sprite)
         const grid = document.createElement('div');
         grid.className = 'ghost-grid';
@@ -2847,11 +3248,12 @@ document.addEventListener('DOMContentLoaded', () => {
         grid.style.left = '0px';
         grid.style.top = '0px';
         grid.style.pointerEvents = 'none';
-        grid.style.zIndex = '1';
+        grid.style.zIndex = '2';
         el.appendChild(grid);
         placingGhost = el;
         placingGhostSprite = sprite;
         placingGhostGrid = grid;
+        placingGhostComposite = composite;
         return el;
     }
 
@@ -2860,7 +3262,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!placingGhost || !placingGhostGrid) return;
         // Clear previous
         if (placingGhostCells && placingGhostCells.length) {
-            for (const c of placingGhostCells) { try { c.remove(); } catch {} }
+            for (const c of placingGhostCells) { try { c.remove(); } catch (e) { /* ignore */ } }
         }
         placingGhostCells = [];
         const pad = getGhostPadPx ? getGhostPadPx() : 0;
@@ -2918,11 +3320,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Apply current yaw to the ghost sprite
+    // Apply current yaw to the ghost sprite (and composite, e.g., melee)
     function updateGhostRotation() {
-        if (!placingGhostSprite) return;
-        placingGhostSprite.style.transformOrigin = '50% 50%';
-        placingGhostSprite.style.transform = `rotate(${placingYawDeg}deg)`;
+        if (placingGhostSprite) {
+            placingGhostSprite.style.transformOrigin = '50% 50%';
+            placingGhostSprite.style.transform = `rotate(${placingYawDeg}deg)`;
+        }
+        // Also rotate layered composite for melee so the preview matches final orientation
+        if (placingGhostComposite) {
+            // Only rotate composite for melee (others use base-only ghost for now)
+            if (placingKind === 'melee') {
+                placingGhostComposite.style.transformOrigin = '50% 50%';
+                placingGhostComposite.style.transform = `rotate(${placingYawDeg}deg)`;
+            } else {
+                placingGhostComposite.style.transform = '';
+            }
+        }
     }
 
     // Show/hide world-edge no-build overlay strips
@@ -2933,7 +3346,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (wallRight) wallRight.style.display = show ? 'block' : 'none';
             if (wallBottom) wallBottom.style.display = show ? 'block' : 'none';
             if (wallLeft) wallLeft.style.display = show ? 'block' : 'none';
-        } catch {}
+        } catch (e) { /* ignore */ }
     }
 
     // Update the size of each overlay strip to represent the 4-tile no-build margin intersecting the viewport
@@ -2987,7 +3400,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 wallRight.style.height = `${viewH}px`;
                 wallRight.style.background = tint;
             }
-        } catch {}
+        } catch (e) { /* ignore */ }
     }
 
     // Evaluate placement at a given snapped top-left, returning per-cell validity and overall validity
@@ -3058,6 +3471,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function beginPlacementStash() {
         if (stashPlaced) return;
+        hideHintBanner();
         placingKind = 'stash';
         placingActive = true;
         ensureGhostEl();
@@ -3079,11 +3493,13 @@ document.addEventListener('DOMContentLoaded', () => {
         rebuildGhostCells(STASH_TILES_W, STASH_TILES_H);
         placingYawDeg = 0; updateGhostRotation();
         setEdgeOverlaysVisible(true);
-        try { updateBuildEdgeOverlays(); } catch {}
+        try { updateBuildEdgeOverlays(); } catch (e) { /* ignore */ }
         updateGhostStyle(false);
     }
 
     function beginPlacementWall() {
+        if (!stashPlaced) { showHintBanner('Place your Gold Stash first'); return; }
+        hideHintBanner();
         placingKind = 'wall';
         placingActive = true;
         ensureGhostEl();
@@ -3117,6 +3533,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!kind) return;
         if (kind === 'wall') return beginPlacementWall();
         if (kind === 'stash') return beginPlacementStash();
+        if (!stashPlaced) { showHintBanner('Place your Gold Stash first'); return; }
         placingKind = kind;
         placingActive = true;
         ensureGhostEl();
@@ -3139,6 +3556,125 @@ document.addEventListener('DOMContentLoaded', () => {
                 placingGhostSprite.style.backgroundImage = '';
             }
         }
+        // Clear any previous composite overlays
+        if (placingGhostComposite) {
+            placingGhostComposite.style.left = `${pad}px`;
+            placingGhostComposite.style.top = `${pad}px`;
+            placingGhostComposite.style.width = `${w}px`;
+            placingGhostComposite.style.height = `${h}px`;
+            placingGhostComposite.innerHTML = '';
+            placingGhostComposite.style.display = 'none';
+        }
+        // Build composite ghost for melee to match placed object (base + middle + head)
+        if (kind === 'melee' && placingGhostComposite) {
+            placingGhostComposite.style.display = 'block';
+            // Middle layer
+            const middleWrap = document.createElement('div');
+            middleWrap.className = 'ghost-melee-middle-wrap';
+            middleWrap.style.position = 'absolute';
+            middleWrap.style.left = '70%';
+            middleWrap.style.top = '50%';
+            middleWrap.style.width = '85%';
+            middleWrap.style.height = '85%';
+            middleWrap.style.pointerEvents = 'none';
+            middleWrap.style.transform = 'translate(-50%, -50%)';
+            const middle = document.createElement('div');
+            middle.className = 'ghost-melee-middle';
+            middle.style.position = 'absolute';
+            middle.style.left = '0';
+            middle.style.top = '0';
+            middle.style.width = '100%';
+            middle.style.height = '100%';
+            middle.style.pointerEvents = 'none';
+            middle.style.backgroundImage = `url('${BUILD_MELEETOWER_MIDDLE_ASSET}')`;
+            middle.style.backgroundRepeat = 'no-repeat';
+            middle.style.backgroundPosition = 'center center';
+            middle.style.backgroundSize = 'contain';
+            middleWrap.appendChild(middle);
+            placingGhostComposite.appendChild(middleWrap);
+            // Head layer
+            const headWrap = document.createElement('div');
+            headWrap.className = 'ghost-melee-head-wrap';
+            headWrap.style.position = 'absolute';
+            headWrap.style.left = '50%';
+            headWrap.style.top = '50%';
+            headWrap.style.width = '80%';
+            headWrap.style.height = '80%';
+            headWrap.style.pointerEvents = 'none';
+            headWrap.style.transform = 'translate(-50%, -50%)';
+            const head = document.createElement('div');
+            head.className = 'ghost-melee-head';
+            head.style.position = 'absolute';
+            head.style.left = '0';
+            head.style.top = '0';
+            head.style.width = '100%';
+            head.style.height = '100%';
+            head.style.pointerEvents = 'none';
+            head.style.backgroundImage = `url('${BUILD_MELEETOWER_HEAD_ASSET}')`;
+            head.style.backgroundRepeat = 'no-repeat';
+            head.style.backgroundPosition = 'center center';
+            head.style.backgroundSize = 'contain';
+            placingGhostComposite.appendChild(headWrap);
+            headWrap.appendChild(head);
+            // Show hint banner for melee placement
+            showHintBanner('Melee Tower: RMB to cancel â€¢ Press R to rotate 90Â°');
+        } else if (kind === 'arrow' && placingGhostComposite) {
+            // Arrow: show a head overlay over the base in the ghost preview
+            placingGhostComposite.style.display = 'block';
+            const headWrap = document.createElement('div');
+            headWrap.className = 'ghost-arrow-head-wrap';
+            headWrap.style.position = 'absolute';
+            headWrap.style.left = '50%';
+            headWrap.style.top = '50%';
+            headWrap.style.width = '120%';
+            headWrap.style.height = '120%';
+            headWrap.style.pointerEvents = 'none';
+            headWrap.style.transform = 'translate(-50%, -50%)';
+            const head = document.createElement('div');
+            head.className = 'ghost-arrow-head';
+            head.style.position = 'absolute';
+            head.style.left = '0';
+            head.style.top = '0';
+            head.style.width = '100%';
+            head.style.height = '100%';
+            head.style.pointerEvents = 'none';
+            head.style.backgroundImage = `url('${BUILD_ARROWTOWER_HEAD_ASSET}')`;
+            head.style.backgroundRepeat = 'no-repeat';
+            head.style.backgroundPosition = 'center center';
+            head.style.backgroundSize = 'contain';
+            placingGhostComposite.appendChild(headWrap);
+            headWrap.appendChild(head);
+            hideHintBanner();
+        } else if (kind === 'cannon' && placingGhostComposite) {
+            // Cannon: show a head overlay over the base in the ghost preview
+            placingGhostComposite.style.display = 'block';
+            const headWrap = document.createElement('div');
+            headWrap.className = 'ghost-cannon-head-wrap';
+            headWrap.style.position = 'absolute';
+            headWrap.style.left = '50%';
+            headWrap.style.top = '50%';
+            headWrap.style.width = '120%';
+            headWrap.style.height = '120%';
+            headWrap.style.pointerEvents = 'none';
+            headWrap.style.transform = 'translate(-50%, -50%)';
+            const head = document.createElement('div');
+            head.className = 'ghost-cannon-head';
+            head.style.position = 'absolute';
+            head.style.left = '0';
+            head.style.top = '0';
+            head.style.width = '100%';
+            head.style.height = '100%';
+            head.style.pointerEvents = 'none';
+            head.style.backgroundImage = `url('${BUILD_CANNONTOWER_HEAD_ASSET}')`;
+            head.style.backgroundRepeat = 'no-repeat';
+            head.style.backgroundPosition = 'center center';
+            head.style.backgroundSize = 'contain';
+            placingGhostComposite.appendChild(headWrap);
+            headWrap.appendChild(head);
+            hideHintBanner();
+        } else {
+            hideHintBanner();
+        }
         rebuildGhostCells(sz.width, sz.height);
         placingYawDeg = 0; updateGhostRotation();
         setEdgeOverlaysVisible(true);
@@ -3154,6 +3690,7 @@ document.addEventListener('DOMContentLoaded', () => {
         placingGhost = null;
         placingValid = false;
         setEdgeOverlaysVisible(false);
+        hideHintBanner();
     }
 
     function updateGhostStyle(valid) {
@@ -3364,7 +3901,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Track for relayouts
         buildings.push({ type: 'stash', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
         // Register in grid for occupancy
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
         // One-time placement: mark as placed and disable stash slot
         stashPlaced = true;
         try {
@@ -3374,10 +3911,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     slot.classList.add('disabled');
                     slot.classList.remove('selected');
                     slot.setAttribute('aria-disabled', 'true');
-                    slot.style.pointerEvents = 'none';
+                    slot.style.pointerEvents = 'auto';
                 }
             }
-        } catch {}
+        } catch (e) { /* ignore */ }
+        // Enable other build slots now that the stash is placed
+        try { updateBuildMenuGating(); } catch (e) { /* ignore */ }
     }
 
     function placeWallAt(snapX, snapY) {
@@ -3411,7 +3950,64 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Type.add(eid); TypeKind[eid] = 'wall';
         buildings.push({ type: 'wall', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
         // Register in grid for occupancy
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
+    }
+
+    // Place an Arrow Tower composed of a base + a head overlay (no rotation by default)
+    function placeArrowAt(snapX, snapY) {
+        const sz = getGridSizeForType('arrow');
+        const footW = sz.width * tileSize;
+        const footH = sz.height * tileSize;
+        // Snap flush to neighbors
+        { const adj = adjustSnapToNeighbors('arrow', snapX, snapY, sz.width, sz.height); snapX = adj.x; snapY = adj.y; }
+        const cx = Math.round(snapX + footW / 2);
+        const cy = Math.round(snapY + footH / 2);
+        const core = Math.round(Math.max(footW, footH) * 0.45);
+        // Container element (base)
+        const el = document.createElement('div');
+        el.className = 'entity build arrow';
+        el.style.position = 'absolute';
+        el.style.width = `${footW}px`;
+        el.style.height = `${footH}px`;
+        el.style.left = `${Math.round(cx - footW / 2)}px`;
+        el.style.top = `${Math.round(cy - footH / 2)}px`;
+        // Use base asset with no-distortion fill
+        setEntityElAssetForKind(el, 'arrow', BUILD_ARROWTOWER_BASE_ASSET);
+        el.style.pointerEvents = 'none';
+        el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+        // Head overlay, centered; preserve aspect ratio
+        const headWrap = document.createElement('div');
+        headWrap.className = 'arrow-head-wrap';
+        headWrap.style.position = 'absolute';
+        headWrap.style.left = '50%';
+        headWrap.style.top = '50%';
+        headWrap.style.width = '120%';
+        headWrap.style.height = '120%';
+        headWrap.style.pointerEvents = 'none';
+        headWrap.style.transform = 'translate(-50%, -50%)';
+        const head = document.createElement('div');
+        head.className = 'arrow-head';
+        head.style.position = 'absolute';
+        head.style.left = '0';
+        head.style.top = '0';
+        head.style.width = '100%';
+        head.style.height = '100%';
+        head.style.pointerEvents = 'none';
+        head.style.backgroundImage = `url('${BUILD_ARROWTOWER_HEAD_ASSET}')`;
+        head.style.backgroundRepeat = 'no-repeat';
+        head.style.backgroundPosition = 'center center';
+        head.style.backgroundSize = 'contain';
+        headWrap.appendChild(head);
+        el.appendChild(headWrap);
+        if (entitiesEl) entitiesEl.appendChild(el);
+        // ECS entity
+        const eid = ecsCreateEntity();
+        Has.Position.add(eid); PositionX[eid] = cx; PositionY[eid] = cy;
+        Has.Sprite.add(eid); SpriteEl[eid] = el; SpriteType[eid] = 'arrow';
+        Has.Collider.add(eid); ColliderCoreR[eid] = core;
+        Has.Type.add(eid); TypeKind[eid] = 'arrow';
+        buildings.push({ type: 'arrow', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     // Place a Melee Tower composed of a base + a head overlay (no rotation by default)
@@ -3436,14 +4032,39 @@ document.addEventListener('DOMContentLoaded', () => {
         setEntityElAssetForKind(el, 'melee', BUILD_MELEETOWER_BASE_ASSET);
         el.style.pointerEvents = 'none';
         el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+        // Middle overlay, centered and sized; preserve aspect ratio
+        const middleWrap = document.createElement('div');
+        middleWrap.className = 'melee-middle-wrap';
+        middleWrap.style.position = 'absolute';
+        // Shift right so the middle spikes protrude beyond the head
+        middleWrap.style.left = '70%';
+        middleWrap.style.top = '50%';
+        middleWrap.style.width = '85%';
+        middleWrap.style.height = '85%';
+        middleWrap.style.pointerEvents = 'none';
+        middleWrap.style.transform = 'translate(-50%, -50%)';
+        const middle = document.createElement('div');
+        middle.className = 'melee-middle';
+        middle.style.position = 'absolute';
+        middle.style.left = '0';
+        middle.style.top = '0';
+        middle.style.width = '100%';
+        middle.style.height = '100%';
+        middle.style.pointerEvents = 'none';
+        middle.style.backgroundImage = `url('${BUILD_MELEETOWER_MIDDLE_ASSET}')`;
+        middle.style.backgroundRepeat = 'no-repeat';
+        middle.style.backgroundPosition = 'center center';
+        middle.style.backgroundSize = 'contain';
+        middleWrap.appendChild(middle);
+        el.appendChild(middleWrap);
         // Head overlay, centered and sized; preserve aspect ratio
         const headWrap = document.createElement('div');
         headWrap.className = 'melee-head-wrap';
         headWrap.style.position = 'absolute';
         headWrap.style.left = '50%';
         headWrap.style.top = '50%';
-        headWrap.style.width = '40%';
-        headWrap.style.height = '40%';
+        headWrap.style.width = '80%';
+        headWrap.style.height = '80%';
         headWrap.style.pointerEvents = 'none';
         headWrap.style.transform = 'translate(-50%, -50%)';
         const head = document.createElement('div');
@@ -3460,6 +4081,9 @@ document.addEventListener('DOMContentLoaded', () => {
         head.style.backgroundSize = 'contain';
         headWrap.appendChild(head);
         el.appendChild(headWrap);
+        // Apply rotation to the placed melee tower to match ghost orientation
+        el.style.transformOrigin = '50% 50%';
+        el.style.transform = `rotate(${placingYawDeg}deg)`;
         if (entitiesEl) entitiesEl.appendChild(el);
         // ECS entity
         const eid = ecsCreateEntity();
@@ -3468,7 +4092,7 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Collider.add(eid); ColliderCoreR[eid] = core;
         Has.Type.add(eid); TypeKind[eid] = 'melee';
         buildings.push({ type: 'melee', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     // Place a Bomb Tower composed of a base + a head overlay (no rotation by default)
@@ -3525,7 +4149,64 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Collider.add(eid); ColliderCoreR[eid] = core;
         Has.Type.add(eid); TypeKind[eid] = 'bomb';
         buildings.push({ type: 'bomb', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
+    }
+
+    // Place a Cannon Tower composed of a base + a head overlay (no rotation by default)
+    function placeCannonAt(snapX, snapY) {
+        const sz = getGridSizeForType('cannon');
+        const footW = sz.width * tileSize;
+        const footH = sz.height * tileSize;
+        // Snap flush to neighbors
+        { const adj = adjustSnapToNeighbors('cannon', snapX, snapY, sz.width, sz.height); snapX = adj.x; snapY = adj.y; }
+        const cx = Math.round(snapX + footW / 2);
+        const cy = Math.round(snapY + footH / 2);
+        const core = Math.round(Math.max(footW, footH) * 0.45);
+        // Container element (base)
+        const el = document.createElement('div');
+        el.className = 'entity build cannon';
+        el.style.position = 'absolute';
+        el.style.width = `${footW}px`;
+        el.style.height = `${footH}px`;
+        el.style.left = `${Math.round(cx - footW / 2)}px`;
+        el.style.top = `${Math.round(cy - footH / 2)}px`;
+        // Use base asset with no-distortion fill
+        setEntityElAssetForKind(el, 'cannon', BUILD_CANNONTOWER_BASE_ASSET);
+        el.style.pointerEvents = 'none';
+        el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+        // Head overlay, centered and sized; preserve aspect ratio
+        const headWrap = document.createElement('div');
+        headWrap.className = 'cannon-head-wrap';
+        headWrap.style.position = 'absolute';
+        headWrap.style.left = '50%';
+        headWrap.style.top = '50%';
+        headWrap.style.width = '120%';
+        headWrap.style.height = '120%';
+        headWrap.style.pointerEvents = 'none';
+        headWrap.style.transform = 'translate(-50%, -50%)';
+        const head = document.createElement('div');
+        head.className = 'cannon-head';
+        head.style.position = 'absolute';
+        head.style.left = '0';
+        head.style.top = '0';
+        head.style.width = '100%';
+        head.style.height = '100%';
+        head.style.pointerEvents = 'none';
+        head.style.backgroundImage = `url('${BUILD_CANNONTOWER_HEAD_ASSET}')`;
+        head.style.backgroundRepeat = 'no-repeat';
+        head.style.backgroundPosition = 'center center';
+        head.style.backgroundSize = 'contain';
+        headWrap.appendChild(head);
+        el.appendChild(headWrap);
+        if (entitiesEl) entitiesEl.appendChild(el);
+        // ECS entity
+        const eid = ecsCreateEntity();
+        Has.Position.add(eid); PositionX[eid] = cx; PositionY[eid] = cy;
+        Has.Sprite.add(eid); SpriteEl[eid] = el; SpriteType[eid] = 'cannon';
+        Has.Collider.add(eid); ColliderCoreR[eid] = core;
+        Has.Type.add(eid); TypeKind[eid] = 'cannon';
+        buildings.push({ type: 'cannon', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     // Place a Mage Tower composed of a base + a head overlay (no rotation by default)
@@ -3582,7 +4263,7 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Collider.add(eid); ColliderCoreR[eid] = core;
         Has.Type.add(eid); TypeKind[eid] = 'mage';
         buildings.push({ type: 'mage', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     // Place a gold mine composed of a base + a rotating head overlay
@@ -3642,7 +4323,7 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Collider.add(eid); ColliderCoreR[eid] = core;
         Has.Type.add(eid); TypeKind[eid] = 'goldmine';
         buildings.push({ type: 'goldmine', eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     // Place a generic kind at the snapped position (zero cost)
@@ -3656,6 +4337,12 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         } else if (kind === 'bomb') {
             placeBombAt(snapX, snapY);
+            return;
+        } else if (kind === 'cannon') {
+            placeCannonAt(snapX, snapY);
+            return;
+        } else if (kind === 'arrow') {
+            placeArrowAt(snapX, snapY);
             return;
         } else if (kind === 'melee') {
             placeMeleeAt(snapX, snapY);
@@ -3689,7 +4376,7 @@ document.addEventListener('DOMContentLoaded', () => {
         Has.Collider.add(eid); ColliderCoreR[eid] = core;
         Has.Type.add(eid); TypeKind[eid] = kind;
         buildings.push({ type: kind, eid, x: cx, y: cy, el, yawDeg: placingYawDeg });
-        try { updateEntityGridForEid(eid); } catch {}
+        try { updateEntityGridForEid(eid); } catch (e) { /* ignore */ }
     }
 
     function layoutBuildings() {
@@ -3707,7 +4394,320 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    
+    // --- Save / Load helpers ---
+    const SAVE_LIST_KEY = 'zc_save_list';
+    const SAVE_KEY_PREFIX = 'zc_save_';
+    function _saveKey(name) { return `${SAVE_KEY_PREFIX}${name}`; }
+    function loadSaveList() {
+        try { return JSON.parse(localStorage.getItem(SAVE_LIST_KEY) || '[]'); } catch { return []; }
+    }
+    function persistSaveList(list) {
+        try { localStorage.setItem(SAVE_LIST_KEY, JSON.stringify(Array.from(new Set(list)))); } catch (e) { /* ignore */ }
+    }
+    function populateSaveSelect() {
+        if (!selectSave) return;
+        const list = loadSaveList();
+        // Clear existing
+        while (selectSave.options.length > 1) selectSave.remove(1);
+        for (const name of list) {
+            const opt = document.createElement('option');
+            opt.value = name; opt.textContent = name;
+            selectSave.appendChild(opt);
+        }
+    }
+    function snapshotGameState() {
+        const buildingSnaps = buildings.map(b => ({ type: b.type, x: Math.round(b.x), y: Math.round(b.y), yawDeg: b.yawDeg || 0 }));
+        // Derive robust player position from camera if globals are stale
+        const viewW_now = gameMap ? gameMap.clientWidth : 0;
+        const viewH_now = gameMap ? gameMap.clientHeight : 0;
+        // If playerWorldX/Y are finite numbers, use them directly (0 is valid). Otherwise derive from camera center.
+        const derivedPX = Number.isFinite(playerWorldX) ? Math.round(playerWorldX) : Math.round(worldX + viewW_now / 2);
+        const derivedPY = Number.isFinite(playerWorldY) ? Math.round(playerWorldY) : Math.round(worldY + viewH_now / 2);
+        // Persist ALL nature nodes (including generated and player-placed), along with remaining hits
+        const natureSnap = natureNodes.map(n => ({
+            type: n.type,
+            x: Math.round(n.x),
+            y: Math.round(n.y),
+            hits: (n.eid && typeof HarvestableHits[n.eid] === 'number') ? HarvestableHits[n.eid] : undefined,
+            playerPlaced: !!n.playerPlaced,
+        }));
+        const snap = {
+            version: 2,
+            ts: Date.now(),
+            playerName: currentPlayerName || '',
+            resources: { ...resources },
+            waveLevel,
+            playerWorldX: derivedPX, playerWorldY: derivedPY,
+            worldX, worldY,
+            stashPlaced,
+            buildings: buildingSnaps,
+            nature: natureSnap,
+            todElapsedMs: (t0 === null ? 0 : Math.max(0, Date.now() - t0)),
+        };
+        try { console.log('[Save] Snapshot position', { px: derivedPX, py: derivedPY, worldX, worldY }); } catch (e) { /* ignore */ }
+        return snap;
+    }
+    function clearAllBuildings() {
+        try {
+            for (const b of buildings) {
+                if (b && b.el && b.el.parentElement) b.el.parentElement.removeChild(b.el);
+                if (b && b.eid) ecsDestroyEntity(b.eid);
+            }
+        } catch (e) { /* ignore */ }
+        buildings.length = 0;
+    }
+    function applySnapshot(snap) {
+        if (!snap || typeof snap !== 'object') return;
+        // Clear dynamic world and rebuild
+        clearAllBuildings();
+        natureNodes.length = 0;
+        if (entitiesEl) entitiesEl.innerHTML = '';
+        ecsDestroyAllNature();
+        ensureEntitiesLayer();
+        // Rebuild nature from snapshot if present; otherwise fall back to generating default
+        if (Array.isArray(snap.nature) && snap.nature.length > 0) {
+            for (const n of snap.nature) {
+                const t = n.type || 'tree';
+                const cx = typeof n.x === 'number' ? n.x : 0;
+                const cy = typeof n.y === 'number' ? n.y : 0;
+                placeNatureAt(t, cx, cy, !!n.playerPlaced, (typeof n.hits === 'number') ? n.hits : undefined);
+            }
+            try { layoutNatureNodes(); } catch (e) { /* ignore */ }
+        } else {
+            // Backward compatibility: generate base world and re-apply player-placed nature if provided
+            spawnNatureNodes();
+            if (Array.isArray(snap.playerNature)) {
+                for (const n of snap.playerNature) {
+                    const sz = getGridSizeForType(n.type || 'tree');
+                    const footW = sz.width * tileSize;
+                    const footH = sz.height * tileSize;
+                    const snapX = Math.round((n.x || 0) - footW / 2);
+                    const snapY = Math.round((n.y || 0) - footH / 2);
+                    placeAdminNatureAt(n.type || 'tree', snapX, snapY);
+                }
+            }
+        }
+        // Restore player/camera
+        if (typeof snap.playerWorldX === 'number') playerWorldX = snap.playerWorldX;
+        if (typeof snap.playerWorldY === 'number') playerWorldY = snap.playerWorldY;
+        try { console.log('[Load] Loaded position', { px: playerWorldX, py: playerWorldY }); } catch (e) { /* ignore */ }
+        // Ignore saved worldX/worldY to avoid inheriting pre-game camera state; recenter later
+        // Restore TOD elapsed if present
+        if (typeof snap.todElapsedMs === 'number' && isFinite(snap.todElapsedMs) && snap.todElapsedMs >= 0) {
+            savedTodElapsedMs = snap.todElapsedMs;
+        } else {
+            savedTodElapsedMs = null;
+        }
+        // Restore resources and wave
+        try { setResources(snap.resources || resources); } catch { resources.wood = resources.wood||0; }
+        try { setWaveLevel(snap.waveLevel || 0); } catch { waveLevel = snap.waveLevel || 0; }
+        // Restore buildings
+        if (Array.isArray(snap.buildings)) {
+            for (const b of snap.buildings) {
+                const sz = getGridSizeForType(b.type);
+                const footW = sz.width * tileSize;
+                const footH = sz.height * tileSize;
+                const snapX = Math.round((b.x || 0) - footW / 2);
+                const snapY = Math.round((b.y || 0) - footH / 2);
+                if (b.type === 'stash') {
+                    placeStashAt(snapX, snapY);
+                } else {
+                    placeKindAt(b.type, snapX, snapY);
+                }
+            }
+        }
+        // playerNature handled above for backward-compat mode
+        // Restore stash gating
+        stashPlaced = !!snap.stashPlaced || buildings.some(b => b.type === 'stash');
+        try { updateBuildMenuGating(); } catch (e) { /* ignore */ }
+        // Layout
+        updateTilesPosition();
+        updateMinimapPosition();
+        updateResourceUI();
+        updateHealthUI();
+    }
+    function saveGame(name) {
+        const key = _saveKey(name);
+        const data = snapshotGameState();
+        try {
+            localStorage.setItem(key, JSON.stringify(data));
+            const list = loadSaveList();
+            if (!list.includes(name)) { list.push(name); persistSaveList(list); }
+            if (btnSaveGame) {
+                btnSaveGame.style.boxShadow = '0 0 10px rgba(255,255,255,0.5)';
+                setTimeout(() => { if (btnSaveGame) btnSaveGame.style.boxShadow = ''; }, 300);
+            }
+        } catch (e) { console.warn('Save failed', e); }
+    }
+    function loadGame(name) {
+        try {
+            const raw = localStorage.getItem(_saveKey(name));
+            if (!raw) return null;
+            const snap = JSON.parse(raw);
+            applySnapshot(snap);
+            return snap;
+        } catch (e) {
+            console.warn('Load failed', e);
+            return null;
+        }
+    }
+    function startAutosave() {
+        try { if (_autosaveTimer) clearInterval(_autosaveTimer); } catch (e) { /* ignore */ }
+        _autosaveTimer = setInterval(() => {
+            if (gameStarted && currentSaveName) saveGame(currentSaveName);
+        }, 180000); // 3 minutes
+    }
+    function stopAutosave() { try { if (_autosaveTimer) clearInterval(_autosaveTimer); } catch (e) { /* ignore */ } _autosaveTimer = null; }
+    // Ensure camera is centered on current player position and clamped to world bounds
+    function recenterCameraToPlayer() {
+        try {
+            computeTileSizeAndGrid();
+            const viewW = gameMap.clientWidth;
+            const viewH = gameMap.clientHeight;
+            const worldW = WORLD_COLS * tileSize;
+            const worldH = WORLD_ROWS * tileSize;
+            const maxX = Math.max(0, worldW - viewW);
+            const maxY = Math.max(0, worldH - viewH);
+            const camX = Math.round((playerWorldX || 0) - viewW / 2);
+            const camY = Math.round((playerWorldY || 0) - viewH / 2);
+            worldX = Math.max(0, Math.min(maxX, camX));
+            worldY = Math.max(0, Math.min(maxY, camY));
+            updateTilesPosition();
+            try { console.log('[Recenter] Camera', { worldX, worldY, px: playerWorldX, py: playerWorldY }); } catch (e) { /* ignore */ }
+        } catch (e) { /* ignore */ }
+    }
+    function initLanding() {
+        if (!landingScreen || !landingDialog) return;
+        populateSaveSelect();
+        landingScreen.style.display = 'block';
+        try { document.body.classList.add('landing-active'); } catch (e) { /* ignore */ }
+        if (btnSaveGame) { btnSaveGame.style.display = 'none'; btnSaveGame.setAttribute('aria-hidden', 'true'); }
+        if (player) player.style.display = 'none';
+        // Hide all HUD/interactive UI for a clean landing background
+        hideHudForLanding(true);
+        // Update input enable/disable based on whether an existing save is selected
+        function updateLandingFieldsState() {
+            const hasExisting = !!(selectSave && selectSave.value && selectSave.value.trim() !== '');
+            if (hasExisting) {
+                if (inputPlayerName) {
+                    inputPlayerName.value = '';
+                    inputPlayerName.disabled = true;
+                    try { inputPlayerName.removeAttribute('required'); } catch (e) { /* ignore */ }
+                }
+                if (inputSaveName) {
+                    inputSaveName.value = '';
+                    inputSaveName.disabled = true;
+                }
+            } else {
+                if (inputPlayerName) {
+                    inputPlayerName.disabled = false;
+                    try { inputPlayerName.setAttribute('required', ''); } catch (e) { /* ignore */ }
+                }
+                if (inputSaveName) {
+                    inputSaveName.disabled = false;
+                }
+            }
+        }
+        // Center camera inside the world so no OOB tiles show
+        try {
+            computeTileSizeAndGrid();
+            const viewW = gameMap.clientWidth;
+            const viewH = gameMap.clientHeight;
+            const worldW = WORLD_COLS * tileSize;
+            const worldH = WORLD_ROWS * tileSize;
+            const maxX = Math.max(0, worldW - viewW);
+            const maxY = Math.max(0, worldH - viewH);
+            worldX = Math.max(0, Math.min(maxX, Math.round((worldW - viewW) / 2)));
+            worldY = Math.max(0, Math.min(maxY, Math.round((worldH - viewH) / 2)));
+            updateTilesPosition();
+        } catch (e) { /* ignore */ }
+        // Wire select change to toggle fields immediately
+        if (selectSave && !selectSave._wiredLandingToggle) {
+            selectSave._wiredLandingToggle = true;
+            selectSave.addEventListener('change', () => updateLandingFieldsState());
+        }
+        // Apply initial state after populating saves
+        updateLandingFieldsState();
+        if (!landingDialog._wired) {
+            landingDialog._wired = true;
+            landingDialog.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const chosen = (selectSave && selectSave.value) ? selectSave.value.trim() : '';
+                const newName = (inputSaveName && inputSaveName.value) ? inputSaveName.value.trim() : '';
+                const pname = (inputPlayerName && inputPlayerName.value) ? inputPlayerName.value.trim() : '';
+                currentPlayerName = pname || 'Player';
+                currentSaveName = chosen || newName || 'default';
+                // Start gameplay and load if chosen
+                startGameplay({ loadName: chosen ? currentSaveName : null });
+            });
+        }
+    }
+    function hideHudForLanding(hide) {
+        const disp = hide ? 'none' : '';
+        try { if (timebar) timebar.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (timebarBg) timebarBg.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (timebarNight) { timebarNight.style.display = disp; timebarNight.style.opacity = '0'; } } catch (e) { /* ignore */ }
+        try { if (resourcePanel) resourcePanel.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (healthbar) healthbar.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (typeof healthbarBg !== 'undefined' && healthbarBg) healthbarBg.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (inventory) inventory.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (buildMenu) buildMenu.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (adminConsole) adminConsole.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (minimap) minimap.style.display = disp; } catch (e) { /* ignore */ }
+        try { if (debugHud) debugHud.style.display = 'none'; } catch (e) { /* ignore */ }
+        try { if (debugBounds) debugBounds.style.display = 'none'; } catch (e) { /* ignore */ }
+        try { if (crosshair) crosshair.style.display = 'none'; } catch (e) { /* ignore */ }
+        try { if (oobMask) oobMask.style.display = 'none'; } catch (e) { /* ignore */ }
+        try { if (wallOverlay) wallOverlay.style.display = 'none'; } catch (e) { /* ignore */ }
+        try { if (todOverlay) { todOverlay.style.display = hide ? 'none' : ''; todOverlay.style.opacity = '0'; } } catch (e) { /* ignore */ }
+    }
+    function startGameplay({ loadName } = {}) {
+        if (gameStarted) return;
+        // Load or start new
+        if (loadName) {
+            loadGame(loadName);
+        } else {
+            // New game: pick a spawn
+            spawnPlayerBottomLeft();
+            // Reset basic state
+            stashPlaced = false;
+            setResources({ wood: 0, stone: 0, gold: 0, tokens: 0 });
+            setWaveLevel(0);
+        }
+        if (player) player.style.display = 'block';
+        // Hide landing
+        if (landingScreen) landingScreen.style.display = 'none';
+        try { document.body.classList.remove('landing-active'); } catch (e) { /* ignore */ }
+        // Restore HUD for gameplay
+        hideHudForLanding(false);
+        // After loading or spawning, force camera to center on the player's saved position
+        recenterCameraToPlayer();
+        // Wire save button once
+        if (btnSaveGame && !btnSaveGame._wired) {
+            btnSaveGame._wired = true;
+            btnSaveGame.addEventListener('click', (e) => { e.stopPropagation(); if (currentSaveName) saveGame(currentSaveName); });
+        }
+        if (btnSaveGame) { btnSaveGame.style.display = 'block'; btnSaveGame.removeAttribute('aria-hidden'); }
+        // Post-layout init and start loop
+        const nowPerf = performance.now();
+        const nowWall = Date.now();
+        // Use restored TOD elapsed when available, otherwise start fresh at day start
+        if (savedTodElapsedMs !== null) {
+            t0 = Math.max(0, nowWall - savedTodElapsedMs);
+        } else {
+            t0 = nowWall;
+        }
+        timebarT0 = nowPerf;
+        postLayoutStart();
+        gameStarted = true;
+        // Recenter once more after layout and once we've marked gameplay started
+        try {
+            requestAnimationFrame(() => {
+                recenterCameraToPlayer();
+            });
+        } catch (e) { /* ignore */ }
+        startAutosave();
+    }
 
     // Spawn helper: place player within a 10-tile radius in the bottom-left corner
     function spawnPlayerBottomLeft() {
@@ -3745,12 +4745,8 @@ document.addEventListener('DOMContentLoaded', () => {
         worldX = Math.max(0, Math.min(maxX, camX));
         worldY = Math.max(0, Math.min(maxY, camY));
     }
-
-    // Start the game loop
+    // Initial landing render: build map & nature only (no player, no loop)
     buildTiles();
-    // Set a valid spawn before first render/update
-    spawnPlayerBottomLeft();
-    // Ensure entities layer and spawn nodes (grid distribution only)
     ensureEntitiesLayer();
     spawnNatureNodes();
     updateTilesPosition();
@@ -3768,9 +4764,134 @@ document.addEventListener('DOMContentLoaded', () => {
         timebarNight.style.display = 'none';
         timebarNight.style.opacity = '0';
     }
+    // Show landing UI and wait for player to start
+    initLanding();
     // Defer initial timebar/TOD update until post-layout to anchor t=0 precisely
     // Post-layout pass to ensure correct measurements and alignment
-    requestAnimationFrame(() => {
+    // Admin helpers
+    function updateAdminConsoleLayout() {
+        if (!adminConsole) return;
+        const h = Math.max(8, Math.round(tileSize * 0.32));
+        const gapTB = Math.max(14, Math.round(tileSize * 0.5));
+        const bottomVal = 12 + (3 * tileSize) + gapTB; // timebar bottom
+        const gapAdmin = Math.max(10, Math.round(tileSize * 0.75));
+        const adminBottom = bottomVal + h + gapAdmin;
+        adminConsole.style.left = '16px';
+        adminConsole.style.bottom = `${adminBottom}px`;
+    }
+    function wireAdminConsole() {
+        if (!adminConsole || adminConsole._wired) return;
+        adminConsole._wired = true;
+        if (btnPauseTime) {
+            btnPauseTime.addEventListener('click', (e) => {
+                e.stopPropagation();
+                timePaused = !timePaused;
+                btnPauseTime.textContent = timePaused ? 'Resume Time' : 'Pause Time';
+            });
+        }
+        if (btnGive999) {
+            btnGive999.addEventListener('click', (e) => {
+                e.stopPropagation();
+                setResources({ wood: 999, stone: 999, gold: 999, tokens: resources.tokens });
+            });
+        }
+        function activateAdminPlace(kind) {
+            try { setMode('build'); } catch (e) { /* ignore */ }
+            placingAdminNature = kind; // 'tree' or 'stone'
+            placingKind = kind; // reuse placement flow and snapping/grid sizes
+            placingActive = true;
+            ensureGhostEl();
+            const sz = getGridSizeForType(kind);
+            const w = sz.width * tileSize;
+            const h = sz.height * tileSize;
+            const pad = getGhostPadPx();
+            placingGhost.style.width = `${w + pad * 2}px`;
+            placingGhost.style.height = `${h + pad * 2}px`;
+            placingGhost.style.backgroundImage = '';
+            if (placingGhostSprite) {
+                placingGhostSprite.style.width = `${w}px`;
+                placingGhostSprite.style.height = `${h}px`;
+                placingGhostSprite.style.left = `${pad}px`;
+                placingGhostSprite.style.top = `${pad}px`;
+                const asset = (kind === 'tree') ? "assets/map/nature/entities-tree.svg" : "assets/map/nature/entities-stone.svg";
+                setGhostSpriteAsset(asset, true);
+            }
+            rebuildGhostCells(sz.width, sz.height);
+            placingYawDeg = 0; updateGhostRotation();
+            setEdgeOverlaysVisible(true);
+            try { updateBuildEdgeOverlays(); } catch (e) { /* ignore */ }
+            updateGhostStyle(false);
+        }
+        if (btnPlaceTree) {
+            btnPlaceTree.addEventListener('click', (e) => { e.stopPropagation(); activateAdminPlace('tree'); });
+        }
+        if (btnPlaceStone) {
+            btnPlaceStone.addEventListener('click', (e) => { e.stopPropagation(); activateAdminPlace('stone'); });
+        }
+        if (btnExportNature) {
+            btnExportNature.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const data = natureNodes.filter(n => n && n.playerPlaced).map(n => ({ type: n.type, x: Math.round(n.x), y: Math.round(n.y) }));
+                const blob = new Blob([JSON.stringify({ nodes: data }, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'player-nature.json';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                console.log('[Admin] Exported player-placed nature nodes:', data.length);
+            });
+        }
+        if (btnDelete) {
+            btnDelete.addEventListener('click', (e) => {
+                e.stopPropagation();
+                adminDeleteActive = !adminDeleteActive;
+                if (adminDeleteActive) btnDelete.classList.add('active'); else btnDelete.classList.remove('active');
+            });
+        }
+    }
+    function placeAdminNatureAt(type, snapX, snapY) {
+        ensureEntitiesLayer();
+        const el = document.createElement('div');
+        el.className = `entity nature ${type}`;
+        el.style.position = 'absolute';
+        el.style.backgroundRepeat = 'no-repeat';
+        el.style.backgroundSize = '100% 100%';
+        el.style.pointerEvents = 'none';
+        el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+        el.style.willChange = 'transform';
+        el.style.backgroundImage = (type === 'tree') ? "url('assets/map/nature/entities-tree.svg')" : "url('assets/map/nature/entities-stone.svg')";
+        const cx = Math.round(snapX + (getGridSizeForType(type).width * tileSize) / 2);
+        const cy = Math.round(snapY + (getGridSizeForType(type).height * tileSize) / 2);
+        const node = { type, x: cx, y: cy, el, playerPlaced: true };
+        node.eid = ecsCreateNatureNode(type, cx, cy, el);
+        natureNodes.push(node);
+        if (entitiesEl) entitiesEl.appendChild(el);
+        try { layoutNatureNodes(); } catch (e) { /* ignore */ }
+    }
+    // Place a nature node at an exact center position (used when loading from save)
+    function placeNatureAt(type, cx, cy, playerPlaced = false, hits) {
+        ensureEntitiesLayer();
+        const el = document.createElement('div');
+        el.className = `entity nature ${type}`;
+        el.style.position = 'absolute';
+        el.style.backgroundRepeat = 'no-repeat';
+        el.style.backgroundSize = '100% 100%';
+        el.style.pointerEvents = 'none';
+        el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+        el.style.willChange = 'transform';
+        el.style.backgroundImage = (type === 'tree') ? "url('assets/map/nature/entities-tree.svg')" : "url('assets/map/nature/entities-stone.svg')";
+        const node = { type, x: Math.round(cx), y: Math.round(cy), el, playerPlaced: !!playerPlaced };
+        node.eid = ecsCreateNatureNode(type, node.x, node.y, el);
+        if (typeof hits === 'number' && node.eid) {
+            try { HarvestableHits[node.eid] = hits; } catch (e) { /* ignore */ }
+        }
+        natureNodes.push(node);
+        if (entitiesEl) entitiesEl.appendChild(el);
+    }
+    function postLayoutStart() {
         updateTimebarSizeAndPos();
         updateHealthbarSizeAndPos();
         updateResourcePanelSizeAndPos();
@@ -3780,6 +4901,10 @@ document.addEventListener('DOMContentLoaded', () => {
         renderInventory();
         wireInventorySlots();
         wireBuildMenuInteractions();
+        wireAdminConsole();
+        try { updateAdminConsoleLayout(); } catch (e) { /* ignore */ }
+        // Apply initial stash-first gating now that the build menu is wired
+        try { updateBuildMenuGating(); } catch (e) { /* ignore */ }
         // Equip initial selection (slot 0 at start)
         setSelectedInventory(0);
         ensurePlayerHeldLayer();
@@ -3806,10 +4931,26 @@ document.addEventListener('DOMContentLoaded', () => {
             if (todOverlay && todOverlay.parentElement) {
                 todOverlay.parentElement.appendChild(todOverlay);
             }
-        } catch {}
+        } catch (e) { /* ignore */ }
         updateTimebar(nowPerf);
         updateWorldTOD(nowWall);
         // Start the game loop on the NEXT frame so the first paint uses exact t=0 state
         requestAnimationFrame(gameLoop);
+    }
+
+    // Save on tab close if a save is active
+    window.addEventListener('beforeunload', () => {
+        try { if (gameStarted && currentSaveName) saveGame(currentSaveName); } catch (e) { /* ignore */ }
+        stopAutosave();
     });
 });
+
+
+
+
+
+
+
+
+
+
