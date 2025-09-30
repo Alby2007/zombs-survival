@@ -1,6 +1,7 @@
 // Admin tools: delete mode for removing placed builds and nature
 // Usage: const AT = initAdminTools(ctx); AT.wire();
 // ctx: { gameMap, btnDelete, buildings, Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind, getGameStarted }
+import { guardCall } from './logger.js';
 
 export function initAdminTools(ctx = {}) {
   const {
@@ -9,6 +10,7 @@ export function initAdminTools(ctx = {}) {
     buildings,
     Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind,
     getGameStarted,
+    removeFromGrid,
   } = ctx;
 
   let deleteActive = false;
@@ -32,40 +34,22 @@ export function initAdminTools(ctx = {}) {
     }
 
     let bestNature = null, bestNatureDist = Infinity, bestNatureEid = null;
-    try {
-      for (const eid of Has && Has.Type ? Has.Type : []) {
-        const t = TypeKind[eid];
-        if (t !== 'tree' && t !== 'stone') continue;
-        const x = PositionX[eid] || 0;
-        const y = PositionY[eid] || 0;
-        const d = Math.hypot(wx - x, wy - y);
-        const core = ColliderCoreR[eid] || 24;
-        if (d < core * 1.1 && d < bestNatureDist) { bestNature = eid; bestNatureDist = d; bestNatureEid = eid; }
-      }
-    } catch {}
-
-    if (bestBuild && bestBuildDist <= bestNatureDist) {
-      try { if (bestBuild.el && bestBuild.el.parentElement) bestBuild.el.parentElement.removeChild(bestBuild.el); } catch {}
-      try {
-        if (bestBuild.eid) {
-          const eid = bestBuild.eid;
-          Has.Position && Has.Position.delete(eid);
-          Has.Sprite && Has.Sprite.delete(eid);
-          Has.Collider && Has.Collider.delete(eid);
-          Has.Type && Has.Type.delete(eid);
-          delete PositionX[eid]; delete PositionY[eid];
-          delete SpriteEl[eid]; delete ColliderCoreR[eid];
-          delete TypeKind[eid];
-        }
-      } catch {}
-      const idx = buildings.indexOf(bestBuild); if (idx >= 0) buildings.splice(idx, 1);
-      return true;
+    const typeIter = (Has && Has.Type) ? Has.Type : [];
+    for (const eid of typeIter) {
+      const t = TypeKind[eid];
+      if (t !== 'tree' && t !== 'stone') continue;
+      const x = PositionX[eid] || 0;
+      const y = PositionY[eid] || 0;
+      const d = Math.hypot(wx - x, wy - y);
+      const core = ColliderCoreR[eid] || 24;
+      if (d < core * 1.1 && d < bestNatureDist) { bestNature = eid; bestNatureDist = d; bestNatureEid = eid; }
     }
 
-    if (bestNatureEid != null) {
-      const eid = bestNatureEid;
-      try { const el = SpriteEl[eid]; if (el && el.parentElement) el.parentElement.removeChild(el); } catch {}
-      try {
+    if (bestBuild && bestBuildDist <= bestNatureDist) {
+      if (bestBuild.el && bestBuild.el.parentElement) bestBuild.el.parentElement.removeChild(bestBuild.el);
+      if (bestBuild.eid) {
+        const eid = bestBuild.eid;
+        if (typeof removeFromGrid === 'function') guardCall({ fn: removeFromGrid }, 'fn', eid);
         Has.Position && Has.Position.delete(eid);
         Has.Sprite && Has.Sprite.delete(eid);
         Has.Collider && Has.Collider.delete(eid);
@@ -73,7 +57,22 @@ export function initAdminTools(ctx = {}) {
         delete PositionX[eid]; delete PositionY[eid];
         delete SpriteEl[eid]; delete ColliderCoreR[eid];
         delete TypeKind[eid];
-      } catch {}
+      }
+      const idx = buildings.indexOf(bestBuild); if (idx >= 0) buildings.splice(idx, 1);
+      return true;
+    }
+
+    if (bestNatureEid != null) {
+      const eid = bestNatureEid;
+      const el = SpriteEl[eid]; if (el && el.parentElement) el.parentElement.removeChild(el);
+      if (typeof removeFromGrid === 'function') guardCall({ fn: removeFromGrid }, 'fn', eid);
+      Has.Position && Has.Position.delete(eid);
+      Has.Sprite && Has.Sprite.delete(eid);
+      Has.Collider && Has.Collider.delete(eid);
+      Has.Type && Has.Type.delete(eid);
+      delete PositionX[eid]; delete PositionY[eid];
+      delete SpriteEl[eid]; delete ColliderCoreR[eid];
+      delete TypeKind[eid];
       return true;
     }
     return false;

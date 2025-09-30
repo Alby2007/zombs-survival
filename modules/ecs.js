@@ -1,5 +1,6 @@
 // ECS scaffolding extracted from game.js
-// Provides shared component sets/arrays and a minimal entity ID allocator.
+// Provides shared component sets/Maps and a minimal entity ID allocator.
+// Uses Maps instead of Arrays to prevent memory leaks from growing entity IDs
 
 export const Has = {
   Position: new Set(),
@@ -9,18 +10,45 @@ export const Has = {
   Type: new Set(),
 };
 
-export const PositionX = [];
-export const PositionY = [];
-export const SpriteEl = [];
-export const SpriteType = [];
-export const ColliderCoreR = [];
-export const HarvestableHits = [];
-export const HarvestableYieldKind = [];
-export const HarvestableYieldPerHit = [];
-export const TypeKind = [];
+// Component data storage - Maps for proper garbage collection
+export const PositionX = new Map();
+export const PositionY = new Map();
+export const SpriteEl = new Map();
+export const SpriteType = new Map();
+export const ColliderCoreR = new Map();
+export const HarvestableHits = new Map();
+export const HarvestableYieldKind = new Map();
+export const HarvestableYieldPerHit = new Map();
+export const TypeKind = new Map();
 
 let _nextEid = 1;
-export function ecsCreateEntity() { return _nextEid++; }
+const _freedEids = [];
+
+export function ecsCreateEntity() {
+  return _freedEids.pop() || _nextEid++;
+}
+
+export function ecsDestroyEntity(eid) {
+  // Clear all component data first
+  Has.Position.delete(eid);
+  Has.Sprite.delete(eid);
+  Has.Collider.delete(eid);
+  Has.Harvestable.delete(eid);
+  Has.Type.delete(eid);
+
+  PositionX.delete(eid);
+  PositionY.delete(eid);
+  SpriteEl.delete(eid);
+  SpriteType.delete(eid);
+  ColliderCoreR.delete(eid);
+  HarvestableHits.delete(eid);
+  HarvestableYieldKind.delete(eid);
+  HarvestableYieldPerHit.delete(eid);
+  TypeKind.delete(eid);
+
+  // Add entity ID back to pool for reuse
+  _freedEids.push(eid);
+}
 
 // EntityGrid extracted as a standalone class (same API as in game.js)
 export class EntityGrid {

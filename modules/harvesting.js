@@ -2,6 +2,7 @@
 // Based on Perfect example/obeslete/zombs-survival-main/game.js
 import { guard } from './logger.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, HarvestableHits, HarvestableYieldKind, HarvestableYieldPerHit, SpriteEl } from './ecs.js';
+import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
 
 export function initHarvesting(ctx = {}) {
   const {
@@ -10,7 +11,10 @@ export function initHarvesting(ctx = {}) {
     tileSizeRef = () => 40,
     getMode = () => 'combat',
     getEquippedItem = () => null,
+    getPickaxeTier = () => 1,
     addResource = () => {},
+    onEntityDestroyed = null,
+    onCombatSwing = null, // Callback for dual-use weapons (pickaxe)
   } = ctx;
 
   // Swing state
@@ -30,7 +34,8 @@ export function initHarvesting(ctx = {}) {
   const HARVEST_REACH_TILES = 2.0;
   const HARVEST_ANGLE_ALLOW_DEG = 115;
   const HARVEST_HITS_PER_NODE = 5;
-  const HARVEST_GAIN_PER_HIT = 2;
+  // Pickaxe tier yields: tier 1 = 2, tier 2 = 4, tier 3 = 6, etc.
+  const TIER_YIELD_MAP = { 1: 2, 2: 4, 3: 6, 4: 8, 5: 10 };
 
   function startSwing(facingDeg) {
     isSwinging = true;
@@ -55,6 +60,10 @@ export function initHarvesting(ctx = {}) {
         // Apply harvest hit at end of forward arc
         if (!swingAppliedHit) {
           guard(() => attemptHarvestHit(), 'harvesting:attemptHit');
+          // Also apply combat damage for dual-use weapons (pickaxe)
+          if (onCombatSwing) {
+            guard(() => onCombatSwing(swingBaseDeg), 'harvesting:combatSwing');
+          }
           swingAppliedHit = true;
         }
       }
@@ -81,13 +90,14 @@ export function initHarvesting(ctx = {}) {
     if (equipped !== 'pickaxe') return;
     
     // Must have harvestable entities
-    if (!Has.Harvestable || Has.Harvestable.size === 0) return;
+    if (!Has.Harvestable || Has.Harvestable.size === 0) {
+      return;
+    }
 
     const tileSize = tileSizeRef();
     const reachPx = Math.max(8, Math.round(tileSize * HARVEST_REACH_TILES));
     const px = playerWorldXRef();
     const py = playerWorldYRef();
-
     // Convert facing to unit vector
     const ang = (swingBaseDeg || 0) * Math.PI / 180;
     const fx = Math.cos(ang);
@@ -97,17 +107,17 @@ export function initHarvesting(ctx = {}) {
     let bestDist = Infinity;
 
     for (const eid of Has.Harvestable) {
-      const kindTag = TypeKind[eid];
+      const kindTag = TypeKind.get(eid);
       if (!(kindTag === 'tree' || kindTag === 'stone')) continue;
 
-      const ex = PositionX[eid];
-      const ey = PositionY[eid];
+      const ex = PositionX.get(eid);
+      const ey = PositionY.get(eid);
       if (typeof ex !== 'number' || typeof ey !== 'number') continue;
 
       const dx = ex - px;
       const dy = ey - py;
       const dist = Math.hypot(dx, dy);
-      const core = ColliderCoreR[eid] || 0;
+      const core = ColliderCoreR.get(eid) || 0;
 
       if (dist > reachPx + core) continue;
 
@@ -131,34 +141,75 @@ export function initHarvesting(ctx = {}) {
       }
     }
 
-    if (!bestEid) return;
+    if (!bestEid) {
+      return;
+    }
 
     // Initialize and apply durability
-    if (typeof HarvestableHits[bestEid] !== 'number') {
-      HarvestableHits[bestEid] = HARVEST_HITS_PER_NODE;
+    if (!HarvestableHits.has(bestEid)) {
+      HarvestableHits.set(bestEid, HARVEST_HITS_PER_NODE);
     }
-    HarvestableHits[bestEid] = Math.max(0, HarvestableHits[bestEid] - 1);
+    
+    const hitsBefore = HarvestableHits.get(bestEid);
+    
+    // Border trees (Infinity hits) can't be harvested
+    if (hitsBefore === Infinity) {
+      console.log(`[Harvest] Border tree - cannot harvest`);
+      return;
+    }
+    
+    const hitsAfter = Math.max(0, hitsBefore - 1);
+    HarvestableHits.set(bestEid, hitsAfter);
 
-    // Grant resources
-    const yieldKind = HarvestableYieldKind[bestEid] || (TypeKind[bestEid] === 'tree' ? 'wood' : 'stone');
-    const yieldPerHit = (typeof HarvestableYieldPerHit[bestEid] === 'number') 
-      ? HarvestableYieldPerHit[bestEid] 
-      : HARVEST_GAIN_PER_HIT;
+    // Grant resources based on pickaxe tier
+    const yieldKind = HarvestableYieldKind.get(bestEid) || (TypeKind.get(bestEid) === 'tree' ? 'wood' : 'stone');
+    const tier = getPickaxeTier();
+    const tierYield = TIER_YIELD_MAP[tier] || 2; // default to tier 1
+    const yieldPerHit = HarvestableYieldPerHit.has(bestEid) 
+      ? HarvestableYieldPerHit.get(bestEid) 
+      : tierYield;
     
     addResource(yieldKind, yieldPerHit);
 
-    // Hit feedback
-    const el = SpriteEl[bestEid];
-    if (el) {
-      guard(() => animateHarvestHit(el), 'harvesting:animateHit');
-    }
-
-    // Remove if depleted
-    if (HarvestableHits[bestEid] <= 0) {
-      if (el && el.parentElement) {
-        el.parentElement.removeChild(el);
+    // Check if depleted (hitsAfter is 0)
+    const el = SpriteEl.get(bestEid);
+    console.log(`[Harvest] Depletion check: hitsBefore=${hitsBefore}, hitsAfter=${hitsAfter}, isDepleted=${hitsAfter === 0}`);
+    
+    if (hitsAfter === 0) {
+      const kind = TypeKind.get(bestEid);
+      console.log(`[Harvest] ✓ Entity ${bestEid} (${kind}) DEPLETED, calling onEntityDestroyed`);
+      
+      // Remove from harvestable set so it can't be targeted anymore
+      Has.Harvestable.delete(bestEid);
+      
+      // For trees, don't remove DOM element or ECS components - let lifecycle system handle it
+      if (kind === 'tree') {
+        // Trees are handled by the lifecycle system - just notify the callback
+        if (onEntityDestroyed) {
+          guard(() => onEntityDestroyed(bestEid, kind), 'harvesting:onEntityDestroyed');
+        }
+      } else {
+        // For stones and other entities, remove completely
+        const el = SpriteEl.get(bestEid);
+        if (el && el.parentElement) {
+          el.parentElement.removeChild(el);
+        }
+        // Clean up ECS collision data for non-trees to prevent lingering collision
+        Has.Collider.delete(bestEid);
+        ColliderCoreR.delete(bestEid);
+        PositionX.delete(bestEid);
+        PositionY.delete(bestEid);
+        
+        // Notify callback for non-tree entities
+        if (onEntityDestroyed) {
+          guard(() => onEntityDestroyed(bestEid, kind), 'harvesting:onEntityDestroyed');
+        }
       }
-      // Note: ECS cleanup handled by caller if needed
+    } else {
+      // Hit feedback animation (only if not depleted)
+      if (el) {
+        guard(() => animateHarvestHit(el), 'harvesting:animateHit');
+      }
     }
   }
 

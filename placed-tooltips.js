@@ -8,6 +8,8 @@
   }
 
   onReady(() => {
+    const DEV = (() => { try { return !!(window.__DEV__ || (localStorage && localStorage.getItem('dev') === '1')); } catch { return false; } })();
+    const guard = (fn, label = 'guard') => { try { return fn(); } catch (e) { if (DEV) { try { console.warn('[DEV]', label, e); } catch {} } } };
     const GOLD_STASH_TEX = 'assets/map/map-grass-gold-stash.png?v=1';
     // Inject runtime CSS to ensure placed entity tooltips do NOT appear on hover.
     // They will only appear when the parent has the .show-tip class (set on LMB press).
@@ -18,7 +20,7 @@
         /* Default: placed tooltips hidden unless .show-tip present */
         .entity.build .build-tooltip { opacity: 0 !important; visibility: hidden !important; pointer-events: none; }
         /* Shown state */
-        .entity.build.show-tip .build-tooltip { opacity: 1 !important; visibility: visible !important; transform: translateX(-50%) translateY(-14px); }
+        .entity.build.show-tip .build-tooltip { opacity: 1 !important; visibility: visible !important; transform: translateX(-50%) translateY(-14px); pointer-events: auto !important; }
         /* Enlarge placed tooltips specifically */
         .entity.build .build-tooltip { min-width: 240px; max-width: 380px; padding: 12px 14px; }
         .entity.build .build-tooltip .tip-title { font-size: 15px; line-height: 1.25; }
@@ -78,52 +80,44 @@
     const DEBUG_STASH_HL = true;
 
     function readTileSize() {
-      try {
-        const tiles = document.getElementById('tiles');
-        if (!tiles) return 40;
-        const v = getComputedStyle(tiles).getPropertyValue('--tile-size') || '';
-        const n = parseFloat(v);
-        return isFinite(n) && n > 0 ? n : 40;
-      } catch { return 40; }
+      const tiles = document.getElementById('tiles');
+      if (!tiles || !window.getComputedStyle) return 40;
+      const v = getComputedStyle(tiles).getPropertyValue('--tile-size') || '';
+      const n = parseFloat(v);
+      return isFinite(n) && n > 0 ? n : 40;
     }
 
     // Preload the gold-stash texture once so it is immediately available when applied
-    try {
-      const _pre = new Image();
-      _pre.onload = () => console.log('[StashHighlight] Preloaded', GOLD_STASH_TEX);
-      _pre.onerror = (e) => console.warn('[StashHighlight] Failed to preload', GOLD_STASH_TEX, e);
-      _pre.src = GOLD_STASH_TEX;
-    } catch {}
+    const _pre = new Image();
+    _pre.onload = () => console.log('[StashHighlight] Preloaded', GOLD_STASH_TEX);
+    _pre.onerror = (e) => console.warn('[StashHighlight] Failed to preload', GOLD_STASH_TEX, e);
+    _pre.src = GOLD_STASH_TEX;
 
     function clearStashArea() {
-      try {
-        // Clear overlay layer if present
-        const entities = document.getElementById('entities');
-        const ov = entities && entities.querySelector('#gold-zone-overlay');
-        if (ov) ov.innerHTML = '';
-      } catch {}
+      // Clear overlay layer if present
+      const entities = document.getElementById('entities');
+      const ov = entities && entities.querySelector('#gold-zone-overlay');
+      if (ov) ov.innerHTML = '';
       currentStashTiles = [];
       currentStashAreaOwner = null;
     }
 
     function ensureGoldOverlay() {
-      try {
-        const entities = document.getElementById('entities');
-        if (!entities) return null;
-        let ov = entities.querySelector('#gold-zone-overlay');
-        if (!ov) {
-          ov = document.createElement('div');
-          ov.id = 'gold-zone-overlay';
-          // Place as the first child so it stays beneath placed entities
-          if (entities.firstChild) entities.insertBefore(ov, entities.firstChild);
-          else entities.appendChild(ov);
-        }
-        return ov;
-      } catch { return null; }
+      const entities = document.getElementById('entities');
+      if (!entities) return null;
+      let ov = entities.querySelector('#gold-zone-overlay');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'gold-zone-overlay';
+        // Place as the first child so it stays beneath placed entities
+        if (entities.firstChild) entities.insertBefore(ov, entities.firstChild);
+        else entities.appendChild(ov);
+      }
+      return ov;
     }
 
     function highlightStashArea(ownerEl) {
-      try {
+      guard(() => {
         if (!ownerEl) return;
         // Clear previous first
         if (currentStashAreaOwner && currentStashAreaOwner !== ownerEl) clearStashArea();
@@ -164,7 +158,7 @@
         currentStashTiles.push(o);
         console.log('[StashHighlight] World anchor block', { baseC, baseR, tileSize, widthTiles, heightTiles });
         currentStashAreaOwner = ownerEl;
-      } catch {}
+      }, 'stash:highlight');
     }
 
     const TITLES = {
@@ -206,7 +200,7 @@
     }
 
     function ensureTooltip(el, kind) {
-      try {
+      guard(() => {
         if (!el) return;
         if (el._placedTooltip) return; // already attached
         // Allow hover over entity to trigger tooltip
@@ -293,7 +287,81 @@
           refreshCost();
         }
 
-        // Gold Mine-specific body, actions, mini HP bar, and gold generation
+        // Import BUILD_COSTS for sell refunds
+        const BUILD_COSTS = {
+          wall: { wood: 2 },
+          goldmine: { wood: 5, stone: 5 },
+          mage: { wood: 15, stone: 15 },
+          arrow: { wood: 10, stone: 10 },
+          cannon: { wood: 15, stone: 15 },
+          melee: { wood: 10, stone: 10 },
+          bomb: { wood: 15, stone: 15 },
+          harvester: { wood: 10, stone: 10 },
+          door: { wood: 5, stone: 5 },
+          slowtrap: { wood: 5, stone: 5 },
+          crafting: { wood: 10, stone: 10 },
+        };
+
+        // Helper to create sell button with proper refunds
+        const createSellButton = (kind) => {
+          const sell = document.createElement('div');
+          sell.className = 'tip-btn sell';
+          const sLabel = document.createElement('span'); sLabel.textContent = 'Sell';
+          
+          // Calculate refund (50% of build cost)
+          const costs = BUILD_COSTS[kind] || {};
+          const refundWood = Math.floor((costs.wood || 0) / 2);
+          const refundStone = Math.floor((costs.stone || 0) / 2);
+          
+          const refundParts = [];
+          if (refundWood > 0) refundParts.push(`${refundWood} wood`);
+          if (refundStone > 0) refundParts.push(`${refundStone} stone`);
+          const refundText = refundParts.length > 0 ? refundParts.join(', ') : '0 resources';
+          
+          const sExtra = document.createElement('span'); sExtra.textContent = refundText;
+          sell.appendChild(sLabel); sell.appendChild(sExtra);
+          
+          // Working sell: refund resources and remove the building
+          sell.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            
+            // Refund resources
+            try {
+              const woodEl = document.getElementById('val-wood');
+              const stoneEl = document.getElementById('val-stone');
+              const parseNum = (t) => parseInt((t || '').toString().replace(/[^0-9]/g, ''), 10) || 0;
+              const setNum = (el, n) => { if (el) el.textContent = n.toLocaleString('en-US'); };
+              
+              if (refundWood > 0) {
+                const wood = parseNum(woodEl && woodEl.textContent) + refundWood;
+                setNum(woodEl, wood);
+              }
+              if (refundStone > 0) {
+                const stone = parseNum(stoneEl && stoneEl.textContent) + refundStone;
+                setNum(stoneEl, stone);
+              }
+            } catch {}
+            
+            // Trigger custom event for app.js to handle proper cleanup
+            try {
+              const sellEvent = new CustomEvent('building-sell', { 
+                detail: { element: el, kind: kind },
+                bubbles: true 
+              });
+              el.dispatchEvent(sellEvent);
+            } catch {}
+            
+            // Clean up gold generation interval
+            try { if (el._goldGenInterval) { clearInterval(el._goldGenInterval); el._goldGenInterval = null; } } catch {}
+            
+            // Close tooltip reference
+            try { if (currentOpenEl === el) currentOpenEl = null; } catch {}
+          });
+          
+          return sell;
+        };
+
+        // Gold Mine tooltip
         if (kind === 'goldmine') {
           // Mini HP bar (top-right)
           const hp = document.createElement('div');
@@ -311,19 +379,23 @@
           hp.appendChild(hpBg);
           tip.appendChild(hp);
 
-          // Body box: Health: 150 and Gold/Sec: 6
+          // Body box: Health and optional secondary stat
           const bodyBox = document.createElement('div');
           bodyBox.className = 'tip-body-box';
           const line1 = document.createElement('div');
           const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
           const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
           line1.appendChild(l1a); line1.appendChild(l1b);
-          const line2 = document.createElement('div');
-          const l2a = document.createElement('span'); l2a.className = 'kv-label'; l2a.textContent = 'Gold/Sec:';
-          const l2b = document.createElement('span'); l2b.className = 'kv-value'; l2b.textContent = '6';
-          line2.appendChild(l2a); line2.appendChild(l2b);
           bodyBox.appendChild(line1);
-          bodyBox.appendChild(line2);
+          
+          // Add secondary stat for gold mine
+          if (kind === 'goldmine') {
+            const line2 = document.createElement('div');
+            const l2a = document.createElement('span'); l2a.className = 'kv-label'; l2a.textContent = 'Gold/Sec:';
+            const l2b = document.createElement('span'); l2b.className = 'kv-value'; l2b.textContent = '6';
+            line2.appendChild(l2a); line2.appendChild(l2b);
+            bodyBox.appendChild(line2);
+          }
           tip.appendChild(bodyBox);
 
           // Actions
@@ -376,35 +448,13 @@
           // Attach to element for openTip refresh
           upgrade._refreshMineCost = refreshMineCost;
 
-          const sell = document.createElement('div');
-          sell.className = 'tip-btn sell';
-          const sLabel = document.createElement('span'); sLabel.textContent = 'Sell';
-          const sExtra = document.createElement('span'); sExtra.textContent = '2 wood, 2 stone';
-          sell.appendChild(sLabel); sell.appendChild(sExtra);
-          // Working sell: refund resources and remove the building
-          sell.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            try {
-              const woodEl = document.getElementById('val-wood');
-              const stoneEl = document.getElementById('val-stone');
-              const parseNum = (t) => parseInt((t || '').toString().replace(/[^0-9]/g, ''), 10) || 0;
-              const setNum = (el, n) => { if (el) el.textContent = n.toLocaleString('en-US'); };
-              const wood = parseNum(woodEl && woodEl.textContent) + 2;
-              const stone = parseNum(stoneEl && stoneEl.textContent) + 2;
-              setNum(woodEl, wood);
-              setNum(stoneEl, stone);
-            } catch {}
-            try { if (el._goldGenInterval) { clearInterval(el._goldGenInterval); el._goldGenInterval = null; } } catch {}
-            try { el.remove(); } catch {}
-            // Close tooltip reference
-            try { if (currentOpenEl === el) currentOpenEl = null; } catch {}
-          });
+          const sell = createSellButton(kind);
           actions.appendChild(sell);
 
           tip.appendChild(actions);
 
-          // Gold generation: +6 gold/sec per gold mine
-          if (!el._goldGenInterval) {
+          // Gold generation: +6 gold/sec per gold mine (only for goldmine)
+          if (kind === 'goldmine' && !el._goldGenInterval) {
             el._goldGenInterval = setInterval(() => {
               try {
                 if (!document.body.contains(el)) { clearInterval(el._goldGenInterval); el._goldGenInterval = null; return; }
@@ -415,6 +465,376 @@
               } catch {}
             }, 1000);
           }
+        }
+
+        // Arrow Tower tooltip
+        if (kind === 'arrow') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Cannon Tower tooltip
+        if (kind === 'cannon') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Melee Tower tooltip
+        if (kind === 'melee') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Bomb Tower tooltip
+        if (kind === 'bomb') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Mage Tower tooltip
+        if (kind === 'mage') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Harvester tooltip
+        if (kind === 'harvester') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '150';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Wall tooltip
+        if (kind === 'wall') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '50';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Door tooltip
+        if (kind === 'door') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '100';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Slow Trap tooltip
+        if (kind === 'slowtrap') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '75';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
+        }
+
+        // Crafting Table tooltip
+        if (kind === 'crafting') {
+          const hp = document.createElement('div');
+          hp.className = 'tip-hp';
+          const hpBg = document.createElement('div');
+          hpBg.className = 'hp-bg';
+          const hpFill = document.createElement('div');
+          hpFill.className = 'hp-fill';
+          hpFill.style.width = '100%';
+          const hpLabel = document.createElement('div');
+          hpLabel.className = 'hp-label';
+          hpLabel.textContent = 'HP';
+          hpBg.appendChild(hpFill);
+          hpBg.appendChild(hpLabel);
+          hp.appendChild(hpBg);
+          tip.appendChild(hp);
+
+          const bodyBox = document.createElement('div');
+          bodyBox.className = 'tip-body-box';
+          const line1 = document.createElement('div');
+          const l1a = document.createElement('span'); l1a.className = 'kv-label'; l1a.textContent = 'Health:';
+          const l1b = document.createElement('span'); l1b.className = 'kv-value'; l1b.textContent = '100';
+          line1.appendChild(l1a); line1.appendChild(l1b);
+          bodyBox.appendChild(line1);
+          tip.appendChild(bodyBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'tip-actions';
+          const upgrade = document.createElement('div');
+          upgrade.className = 'tip-btn upgrade';
+          upgrade.textContent = 'Upgrade';
+          actions.appendChild(upgrade);
+          const sell = createSellButton(kind);
+          actions.appendChild(sell);
+          tip.appendChild(actions);
         }
 
         // Helpers to open/close a single tooltip at a time
@@ -452,7 +872,7 @@
         // Remove RMB-close behavior; allow normal context menu
 
         el._placedTooltip = true;
-      } catch {}
+      }, 'ensureTooltip');
     }
 
     function attachAll(root) {
@@ -490,28 +910,23 @@
     // Global LMB anywhere: close current tooltip if clicking outside the open entity/tooltip
     window.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return; // only LMB
-      try {
+      guard(() => {
         if (!currentOpenEl) return;
         const target = e.target;
-        if (currentOpenEl.contains(target)) return; // clicking inside keeps it open
-        // If a stash was open, clear highlight tiles
-        try {
-          if (currentOpenEl.classList && currentOpenEl.classList.contains('stash')) {
-            clearStashArea();
-          }
-        } catch {}
+        if (currentOpenEl.contains && currentOpenEl.contains(target)) return; // clicking inside keeps it open
+        if (currentOpenEl.classList && currentOpenEl.classList.contains('stash')) clearStashArea();
         currentOpenEl.classList.remove('show-tip');
         currentOpenEl = null;
-      } catch {}
+      }, 'placed-tooltips:closeOnClick');
     });
 
     // Rebuild highlight on resize so world-space tiles match new tile size
     window.addEventListener('resize', () => {
-      try {
+      guard(() => {
         if (currentStashAreaOwner && document.body.contains(currentStashAreaOwner)) {
           highlightStashArea(currentStashAreaOwner);
         }
-      } catch {}
+      }, 'placed-tooltips:resizeRebuild');
     });
   });
 })();

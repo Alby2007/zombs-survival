@@ -1,4 +1,6 @@
 import { WALL_BASE_ASSET_SCALE } from './build-assets.js';
+import { composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee } from './dom-sprites.js';
+import { guardCall, guard } from './logger.js';
 // Build Controller: manages build menu interactions, ghost placement, and placement operations
 // Context-based API: does not import from game.js. You must pass dependencies explicitly.
 
@@ -45,23 +47,23 @@ export function initBuildController(ctx) {
 
     gameMap.addEventListener('mousemove', (e) => {
       if (!state.active) return;
-      try { updateFromMouse(e); } catch {}
+      guard(() => updateFromMouse(e), 'bc:updateFromMouse');
     });
 
     gameMap.addEventListener('mousedown', (e) => {
       if (!(getGameStarted ? getGameStarted() : true)) return;
       if (isInMenu && isInMenu(e.target)) { e.stopPropagation(); e.preventDefault(); return; }
-      if (e.button === 2) { try { onCancel ? onCancel() : cancel(); } catch {} e.preventDefault(); return; }
+      if (e.button === 2) { if (onCancel) { guardCall({ fn: onCancel }, 'fn'); } else { cancel(); } e.preventDefault(); return; }
       if (e.button !== 0) return;
       if (!state.active || !state.valid) return;
-      try { onTryPlace && onTryPlace(state.kind, state.snapX, state.snapY, state.yawDeg || 0); } catch {}
+      if (onTryPlace) guardCall({ fn: onTryPlace }, 'fn', state.kind, state.snapX, state.snapY, state.yawDeg || 0);
       e.preventDefault();
     });
 
     gameMap.addEventListener('contextmenu', (e) => {
       if (!(getGameStarted ? getGameStarted() : true)) return;
       if (!state.active) return;
-      try { onCancel ? onCancel() : cancel(); } catch {}
+      if (onCancel) { guardCall({ fn: onCancel }, 'fn'); } else { cancel(); }
       e.preventDefault();
     });
 
@@ -70,7 +72,7 @@ export function initBuildController(ctx) {
       window.addEventListener('mousedown', (e) => {
         if (!(getGameStarted ? getGameStarted() : true)) return;
         if (!state.active) return;
-        if (e.button === 2) { try { onCancel ? onCancel() : cancel(); } catch {} e.preventDefault(); }
+        if (e.button === 2) { if (onCancel) { guardCall({ fn: onCancel }, 'fn'); } else { cancel(); } e.preventDefault(); }
       });
       window.addEventListener('contextmenu', (e) => {
         if (!(getGameStarted ? getGameStarted() : true)) return;
@@ -98,29 +100,11 @@ export function initBuildController(ctx) {
     if (state.ghost) return state.ghost;
     const el = document.createElement('div');
     el.className = 'bc-ghost';
-    el.style.position = 'absolute';
-    el.style.pointerEvents = 'none';
-    el.style.zIndex = '6';
-    el.style.opacity = '0.85';
     const sprite = document.createElement('div');
     sprite.className = 'bc-ghost-sprite';
-    sprite.style.position = 'absolute';
-    sprite.style.left = '0';
-    sprite.style.top = '0';
-    sprite.style.right = '0';
-    sprite.style.bottom = '0';
-    sprite.style.backgroundRepeat = 'no-repeat';
-    sprite.style.backgroundPosition = 'center center';
-    sprite.style.backgroundSize = '100% 100%';
-    sprite.style.transformOrigin = '50% 50%';
     el.appendChild(sprite);
     const grid = document.createElement('div');
     grid.className = 'bc-ghost-grid';
-    grid.style.position = 'absolute';
-    grid.style.left = '0';
-    grid.style.top = '0';
-    grid.style.right = '0';
-    grid.style.bottom = '0';
     el.appendChild(grid);
     if (gameMap) gameMap.appendChild(el);
     state.ghost = el;
@@ -132,6 +116,39 @@ export function initBuildController(ctx) {
   function setGhostAsset(url) {
     if (!state.ghostSprite) return;
     state.ghostSprite.style.backgroundImage = url ? `url('${url}')` : '';
+  }
+
+  function composeGhostSprite(kind) {
+    if (!state.ghostSprite) return;
+    // Clear previous children/background
+    state.ghostSprite.style.backgroundImage = '';
+    state.ghostSprite.innerHTML = '';
+    // Compose where we have helpers (2x2 builds)
+    if (kind === 'goldmine') {
+      composeGoldmine(state.ghostSprite);
+      return true;
+    }
+    if (kind === 'mage') {
+      composeMage(state.ghostSprite);
+      return true;
+    }
+    if (kind === 'bomb') {
+      composeBomb(state.ghostSprite);
+      return true;
+    }
+    if (kind === 'arrow') {
+      composeArrow(state.ghostSprite);
+      return true;
+    }
+    if (kind === 'cannon') {
+      composeCannon(state.ghostSprite);
+      return true;
+    }
+    if (kind === 'melee') {
+      composeMelee(state.ghostSprite);
+      return true;
+    }
+    return false;
   }
 
   function styleGhostSpriteForKind(kind) {
@@ -164,8 +181,6 @@ export function initBuildController(ctx) {
     for (let i = 0; i < total; i++) {
       const cell = document.createElement('div');
       cell.className = 'bc-ghost-cell';
-      cell.style.position = 'absolute';
-      cell.style.background = 'rgba(0,0,0,0)';
       frag.appendChild(cell);
       state.ghostCells.push(cell);
     }
@@ -188,7 +203,6 @@ export function initBuildController(ctx) {
         c.style.top = `${y * tileSize}px`;
         c.style.width = `${tileSize}px`;
         c.style.height = `${tileSize}px`;
-        c.style.outline = '1px solid rgba(0,0,0,0.15)';
       }
     }
   }
@@ -198,9 +212,8 @@ export function initBuildController(ctx) {
     const ok = !!overall;
     for (let i = 0; i < state.ghostCells.length; i++) {
       const c = state.ghostCells[i];
-      const valid = (perCell && perCell[i] !== undefined) ? !!perCell[i] : ok;
-      c.style.background = valid ? 'rgba(0, 208, 0, 0.08)' : 'rgba(208, 0, 0, 0.10)';
-      c.style.outlineColor = valid ? 'rgba(0,128,0,0.30)' : 'rgba(160,0,0,0.35)';
+      // Remove per-cell tint to avoid cross seams; container outline conveys validity
+      c.style.background = 'transparent';
     }
   }
 
@@ -212,17 +225,19 @@ export function initBuildController(ctx) {
     ensureGhost();
     const a = getBuildAssetsForKind ? getBuildAssetsForKind(state.kind) : null;
     const url = a && (a.primary || a.fallback);
-    if (url) setGhostAsset(url);
+    // Prefer composing for 2x2 kinds for accuracy; fallback to single image otherwise
+    const didCompose = composeGhostSprite(state.kind);
+    if (!didCompose && url) setGhostAsset(url);
     styleGhostSpriteForKind(state.kind);
     // Size the ghost immediately to the correct footprint (before any mousemove)
-    try {
+    guard(() => {
       const baseSz = getGridSizeForType ? (getGridSizeForType(state.kind) || { width: 1, height: 1 }) : { width: 1, height: 1 };
       const coerced = coerceFootprint(state.kind, baseSz);
       const tilesW = coerced.width, tilesH = coerced.height;
       const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
       rebuildGhostCells(tilesW, tilesH);
       layoutGhostCells(tilesW, tilesH, tileSize);
-    } catch {}
+    }, 'bc:sizeGhostInitial');
   }
 
   function cancel() {
@@ -232,12 +247,10 @@ export function initBuildController(ctx) {
     if (state.ghost && state.ghost.parentElement) state.ghost.parentElement.removeChild(state.ghost);
     state.ghost = null; state.ghostSprite = null; state.ghostGrid = null; state.ghostCells = [];
     // Clear selection highlight in build menu for parity with example RMB cancel
-    try {
-      if (buildMenu) {
-        const all = buildMenu.querySelectorAll('.build-slot.selected');
-        all.forEach(el => el.classList.remove('selected'));
-      }
-    } catch {}
+    if (buildMenu) {
+      const all = buildMenu.querySelectorAll('.build-slot.selected');
+      all.forEach(el => el.classList.remove('selected'));
+    }
   }
 
   function updateFromMouse(e) {
@@ -255,7 +268,8 @@ export function initBuildController(ctx) {
     let snapY = Math.floor(wy / tileSize) * tileSize;
     const footW = tilesW * tileSize, footH = tilesH * tileSize;
     if (typeof adjustSnapToNeighbors === 'function') {
-      try { const adj = adjustSnapToNeighbors(state.kind, snapX, snapY, tilesW, tilesH) || { x: snapX, y: snapY }; snapX = adj.x; snapY = adj.y; } catch {}
+      const adj = guard(() => adjustSnapToNeighbors(state.kind, snapX, snapY, tilesW, tilesH), 'bc:adjustSnap') || { x: snapX, y: snapY };
+      snapX = adj.x; snapY = adj.y;
     }
     state.snapX = snapX; state.snapY = snapY;
     ensureGhost();
@@ -266,7 +280,32 @@ export function initBuildController(ctx) {
     const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
     state.valid = !!res.overall;
     tintGhost(res.perCell, res.overall);
+    if (state.ghost) { state.ghost.classList.toggle('valid', !!res.overall); state.ghost.classList.toggle('invalid', !res.overall); }
     // Apply rotation visual
+    if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
+  }
+
+  // Re-layout the ghost when grid size changes or when we need to refresh without a mouse event
+  function refreshGhostLayout() {
+    if (!state.active || !state.kind) return;
+    const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
+    const sz = getGridSizeForType(state.kind) || { width: 1, height: 1 };
+    const coerced = coerceFootprint(state.kind, sz);
+    const tilesW = coerced.width, tilesH = coerced.height;
+    const snapX = state.snapX | 0;
+    const snapY = state.snapY | 0;
+    const footW = tilesW * tileSize, footH = tilesH * tileSize;
+    ensureGhost();
+    rebuildGhostCells(tilesW, tilesH);
+    layoutGhostCells(tilesW, tilesH, tileSize);
+    if (state.ghost) {
+      state.ghost.style.left = `${snapX - (ctx.worldX || 0)}px`;
+      state.ghost.style.top = `${snapY - (ctx.worldY || 0)}px`;
+    }
+    const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
+    state.valid = !!res.overall;
+    tintGhost(res.perCell, res.overall);
+    if (state.ghost) { state.ghost.classList.toggle('valid', !!res.overall); state.ghost.classList.toggle('invalid', !res.overall); }
     if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
   }
 
@@ -275,11 +314,11 @@ export function initBuildController(ctx) {
     const sz = getGridSizeForType(kind || state.kind || 'wall') || { width: 1, height: 1 };
     const cx = x + (sz.width * tileSize) / 2;
     const cy = y + (sz.height * tileSize) / 2;
-    try { buildings.push({ type: kind || state.kind || 'wall', x: cx, y: cy }); } catch {}
+    buildings.push({ type: kind || state.kind || 'wall', x: cx, y: cy });
   }
 
   function wireBuildMenuInteractions(params = {}) {
-    const { buildMenu, modeGetter, setMode, showHintBanner, isStashPlaced } = params;
+    const { buildMenu, modeGetter, setMode, showHintBanner, isStashPlaced, canPlace } = params;
     if (!buildMenu) return;
     // Shield build menu from propagating pointer events to the map
     if (!buildMenu._shielded) {
@@ -293,7 +332,7 @@ export function initBuildController(ctx) {
     const ensureBuildMode = () => { if (modeGetter && modeGetter() !== 'build' && setMode) setMode('build'); };
     const needStash = () => !!(isStashPlaced && !isStashPlaced());
 
-    const wireSlot = (selector, onClick) => {
+    const wireSlot = (selector, onClick, kindName) => {
       const slot = buildMenu.querySelector(selector);
       if (slot && !slot._wired) {
         slot._wired = true;
@@ -302,7 +341,12 @@ export function initBuildController(ctx) {
           // Ignore clicks when visually disabled (gated)
           if (slot.classList.contains('disabled')) { e.preventDefault(); return; }
           ensureBuildMode();
-          if (needStash() && selector !== '.build-slot.stash') { if (showHintBanner) showHintBanner('Place your Gold Stash first'); return; }
+          if (typeof canPlace === 'function') {
+            const allowed = canPlace(kindName || '');
+            if (!allowed) { if (showHintBanner) showHintBanner('Place your Gold Stash first'); return; }
+          } else if (needStash() && selector !== '.build-slot.stash') {
+            if (showHintBanner) showHintBanner('Place your Gold Stash first'); return;
+          }
           onClick && onClick(slot);
           const all = buildMenu.querySelectorAll('.build-slot');
           all.forEach(el => el.classList.remove('selected'));
@@ -315,14 +359,14 @@ export function initBuildController(ctx) {
       // Only one stash allowed per world
       if (isStashPlaced && isStashPlaced()) return;
       beginPlacement('stash');
-    });
-    wireSlot('.build-slot.wall', () => beginPlacement('wall'));
+    }, 'stash');
+    wireSlot('.build-slot.wall', () => beginPlacement('wall'), 'wall');
 
     const GENERIC_KINDS = [
       'door','slowtrap','crafting','arrow','cannon','melee','bomb','mage','goldmine','harvester'
     ];
     for (const kind of GENERIC_KINDS) {
-      wireSlot(`.build-slot.${kind}`, () => beginPlacement(kind));
+      wireSlot(`.build-slot.${kind}`, () => beginPlacement(kind), kind);
     }
   }
 
@@ -334,5 +378,6 @@ export function initBuildController(ctx) {
     placeKindAt,
     wireBuildMenuInteractions,
     wireMapInteractions,
+    refreshGhostLayout,
   };
 }

@@ -1,7 +1,7 @@
 // UI layout and mode helpers extracted from game.js
 // Usage: const UI = initUILayout(ctx)
 // ctx: { tileSizeRef, inventory, buildMenu, resourcePanel, modeToggle, timebar, timebarBg, timebarFill, timebarCenter, timebarNight, healthbar, healthbarFill, healthbarLabel, healthbarBg,
-//        getMode, setMode, isStashPlaced }
+//        getMode, setMode, isStashPlaced, canPlace }
 
 export function initUILayout(ctx = {}) {
   const {
@@ -22,6 +22,7 @@ export function initUILayout(ctx = {}) {
     getMode,
     setMode,
     isStashPlaced,
+    canPlace,
   } = ctx;
 
   function updateTimebarSizeAndPos() {
@@ -142,7 +143,14 @@ export function initUILayout(ctx = {}) {
     inventory.style.bottom = `${bottom}px`;
     const slots = inventory.querySelectorAll('.inv-slot');
     slots.forEach((el) => { el.style.width = `${slot}px`; el.style.height = `${slot}px`; });
-    if (modeToggle) { const toggleW = Math.max(12, Math.round(slot * 0.44)); modeToggle.style.width = `${toggleW}px`; modeToggle.style.height = `${slot}px`; }
+    if (modeToggle) {
+      const toggleW = Math.max(12, Math.round(slot * 0.44));
+      modeToggle.style.width = `${toggleW}px`;
+      modeToggle.style.height = `${slot}px`;
+      modeToggle.style.flex = '0 0 auto';
+      modeToggle.style.position = 'relative';
+      modeToggle.style.overflow = 'hidden';
+    }
   }
 
   function updateBuildMenuLayout() {
@@ -158,50 +166,30 @@ export function initUILayout(ctx = {}) {
     buildMenu.style.bottom = `${bottom}px`;
     const totalW = 11 * slot + 10 * gap;
     buildMenu.style.width = `${totalW}px`;
-    try { updateBuildMenuGating(); } catch {}
+    updateBuildMenuGating();
   }
 
   function updateBuildMenuGating() {
     if (!buildMenu) return;
     const slots = buildMenu.querySelectorAll('.build-slot');
     const stashPlaced = !!(isStashPlaced && isStashPlaced());
+    const kinds = ['wall','door','slowtrap','crafting','arrow','cannon','melee','bomb','mage','goldmine','harvester','stash'];
     slots.forEach((el) => {
-      const isStash = el.classList.contains('stash');
-      if (!stashPlaced) {
-        if (!isStash) {
-          el.classList.add('disabled');
-          el.setAttribute('aria-disabled', 'true');
-          el.style.pointerEvents = 'auto';
-          el.style.opacity = '0.45';
-          el.style.filter = 'grayscale(1) brightness(0.75)';
-        } else {
-          el.classList.remove('disabled');
-          el.removeAttribute('aria-disabled');
-          el.style.pointerEvents = 'auto';
-          el.style.opacity = '';
-          el.style.filter = '';
-        }
+      // Determine kind
+      let kind = '';
+      for (const k of kinds) { if (el.classList.contains(k)) { kind = k; break; } }
+      const allowed = (typeof canPlace === 'function') ? canPlace(kind) : (stashPlaced ? !el.classList.contains('stash') : el.classList.contains('stash'));
+      if (!allowed) {
+        el.classList.add('disabled');
+        el.setAttribute('aria-disabled', 'true');
       } else {
-        if (isStash) {
-          el.classList.add('disabled');
-          el.setAttribute('aria-disabled', 'true');
-          el.style.pointerEvents = 'auto';
-          el.style.opacity = '0.45';
-          el.style.filter = 'grayscale(1) brightness(0.75)';
-        } else {
-          el.classList.remove('disabled');
-          el.removeAttribute('aria-disabled');
-          el.style.pointerEvents = 'auto';
-          el.style.opacity = '';
-          el.style.filter = '';
-        }
+        el.classList.remove('disabled');
+        el.removeAttribute('aria-disabled');
       }
     });
-    try {
-      const disabled = buildMenu.querySelectorAll('.build-slot.disabled').length;
-      const total = buildMenu.querySelectorAll('.build-slot').length;
-      console.log(`[BuildMenu] Gating applied. stashPlaced=${stashPlaced} disabled=${disabled}/${total}`);
-    } catch {}
+    const disabled = buildMenu.querySelectorAll('.build-slot.disabled').length;
+    const total = buildMenu.querySelectorAll('.build-slot').length;
+    console.log(`[BuildMenu] Gating applied. stashPlaced=${stashPlaced} disabled=${disabled}/${total}`);
   }
 
   function setSelectedBuild(index, hintFn) {
@@ -212,7 +200,11 @@ export function initUILayout(ctx = {}) {
     const target = filtered[clamped];
     if (!target) return;
     // Gating: require stash first
-    if (!(isStashPlaced && isStashPlaced()) && !target.classList.contains('stash')) {
+    const kinds = ['wall','door','slowtrap','crafting','arrow','cannon','melee','bomb','mage','goldmine','harvester','stash'];
+    let kind = '';
+    for (const k of kinds) { if (target.classList.contains(k)) { kind = k; break; } }
+    const allowed = (typeof canPlace === 'function') ? canPlace(kind) : !!(isStashPlaced && isStashPlaced());
+    if (!allowed) {
       if (typeof hintFn === 'function') hintFn('Place your Gold Stash first');
       return;
     }

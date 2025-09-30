@@ -1,0 +1,41 @@
+# Node modules
+node_modules/
+
+# Documentation and summaries
+summaries/
+
+# Archive directories
+archives/
+Perfect example/
+EXAMPLE CODE/
+
+# Prevent nested git repos
+**/.git/
+**/.gitattributes
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Editor directories and files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Log files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment files
+.env
+.env.local
+.env.*.local

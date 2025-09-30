@@ -59,9 +59,7 @@ export function updateTimebar(ui, nowMs, timebarT0, CYCLE_MS = 120000) {
     if (timebarNight.style.display !== 'none') timebarNight.style.display = 'none';
     if (timebarNight.style.opacity !== '0') timebarNight.style.opacity = '0';
     // Clear any stars previously added
-    if (timebarNight.firstChild) {
-      try { timebarNight.innerHTML = ''; } catch {}
-    }
+    if (timebarNight.firstChild) { timebarNight.innerHTML = ''; }
     if (timebarNight.dataset && timebarNight.dataset.stars) delete timebarNight.dataset.stars;
   }
   if (timebarTintCenter) {

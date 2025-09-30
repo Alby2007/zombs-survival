@@ -56,6 +56,14 @@ export const GOLDMINE_STONE_COST = 5;
 export const MAGE_WOOD_COST = 15;
 export const MAGE_STONE_COST = 15;
 
+// Centralized build costs map (extend as needed)
+export const BUILD_COSTS = {
+  wall: { wood: WALL_WOOD_COST },
+  goldmine: { wood: GOLDMINE_WOOD_COST, stone: GOLDMINE_STONE_COST },
+  mage: { wood: MAGE_WOOD_COST, stone: MAGE_STONE_COST },
+  // Other kinds default to free placement for now
+};
+
 // Generic build base assets map (prefer EXAMPLE CODE/use me when available)
 export const BUILD_BASE_ASSETS = {
   door: { primary: 'EXAMPLE%20CODE/door/door-t1-base.svg', fallback: 'EXAMPLE%20CODE/door/door-t1-base.svg' },
