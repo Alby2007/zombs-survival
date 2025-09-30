@@ -46,7 +46,18 @@
         .tile.gold-zone::after { content: ''; position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; background-image: url('${GOLD_STASH_TEX}'); background-size: 100% 100%; background-repeat: no-repeat; z-index: 2; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
         /* Dedicated overlay layer: keep under entity sprites within #entities stacking context */
         #gold-zone-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
-        #gold-zone-overlay .gold-zone-ovr { position: absolute; width: var(--tile-size, 64px); height: var(--tile-size, 64px); background-image: url('${GOLD_STASH_TEX}'); background-size: 100% 100%; background-repeat: no-repeat; z-index: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); background-color: rgba(98,162,4,0.08); }
+        #gold-zone-overlay .gold-zone-ovr {
+          position: absolute;
+          width: var(--tile-size, 64px);
+          height: var(--tile-size, 64px);
+          background-image: url('${GOLD_STASH_TEX}');
+          background-size: 100% 100%;
+          background-repeat: no-repeat;
+          z-index: 0;
+          /* Make the overlay fully replace the base grass visually */
+          background-color: transparent;
+          box-shadow: none;
+        }
       `;
       const style = document.createElement('style');
       style.id = STYLE_ID;
@@ -134,22 +145,24 @@
         const half = 20; // 40x40 window (doubled from 20x20)
         const minC = baseC - half, maxC = baseC + half - 1;
         const minR = baseR - half, maxR = baseR + half - 1;
-        let applied = 0;
-        for (let r = minR; r <= maxR; r++) {
-          for (let c = minC; c <= maxC; c++) {
-            const o = document.createElement('div');
-            o.className = 'gold-zone-ovr';
-            o.style.left = `${c * tileSize}px`;
-            o.style.top = `${r * tileSize}px`;
-            o.style.width = `${tileSize}px`;
-            o.style.height = `${tileSize}px`;
-            if (DEBUG_STASH_HL) { o.style.outline = '1px dashed rgba(255,255,0,0.35)'; }
-            overlay.appendChild(o);
-            currentStashTiles.push(o);
-            applied++;
-          }
-        }
-        console.log('[StashHighlight] World anchor', { baseC, baseR, tileSize }, 'Applied cells:', applied);
+        // Create a single repeated background block for full coverage and perf
+        const widthTiles = (maxC - minC + 1);
+        const heightTiles = (maxR - minR + 1);
+        const o = document.createElement('div');
+        o.className = 'gold-zone-ovr-block';
+        o.style.position = 'absolute';
+        o.style.left = `${minC * tileSize}px`;
+        o.style.top = `${minR * tileSize}px`;
+        o.style.width = `${widthTiles * tileSize}px`;
+        o.style.height = `${heightTiles * tileSize}px`;
+        o.style.backgroundImage = `url('${GOLD_STASH_TEX}')`;
+        o.style.backgroundRepeat = 'repeat';
+        o.style.backgroundSize = `${tileSize}px ${tileSize}px`;
+        o.style.pointerEvents = 'none';
+        o.style.zIndex = '0';
+        overlay.appendChild(o);
+        currentStashTiles.push(o);
+        console.log('[StashHighlight] World anchor block', { baseC, baseR, tileSize, widthTiles, heightTiles });
         currentStashAreaOwner = ownerEl;
       } catch {}
     }

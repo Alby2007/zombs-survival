@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <style>
+      .border { fill: #333333; }
+      .base { fill: #845e48; }
+    </style>
+  </defs>
+  <!-- Full-bleed outer border to mimic zombs-style stroke -->
+  <rect class="border" x="0" y="0" width="128" height="128" rx="12" ry="12" />
+  <!-- Brown core inset slightly to reveal border evenly -->
+  <rect class="base" x="8" y="8" width="112" height="112" rx="10" ry="10" />
+</svg>

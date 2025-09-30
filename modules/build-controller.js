@@ -1,0 +1,338 @@
+import { WALL_BASE_ASSET_SCALE } from './build-assets.js';
+// Build Controller: manages build menu interactions, ghost placement, and placement operations
+// Context-based API: does not import from game.js. You must pass dependencies explicitly.
+
+export function initBuildController(ctx) {
+  const {
+    gameMap,
+    buildMenu,
+    tileSizeRef, // () => number
+    buildings, // shared array from game.js
+    getGridSizeForType,
+    getBuildAssetsForKind,
+    evaluateFootprintAt, // (kind, snapX, snapY, tilesW, tilesH, footW, footH) => { overall, perCell }
+    adjustSnapToNeighbors, // optional: (kind, snapX, snapY, tilesW, tilesH) => {x,y}
+  } = ctx || {};
+
+  if (!gameMap || !tileSizeRef || !buildings || !getGridSizeForType || !evaluateFootprintAt) {
+    console.warn('[BuildController] Missing required ctx');
+  }
+
+  const TWO_BY_TWO_KINDS = new Set(['arrow','cannon','melee','bomb','mage','goldmine','harvester','stash']);
+  function coerceFootprint(kind, sz) {
+    if (TWO_BY_TWO_KINDS.has(kind)) return { width: 2, height: 2 };
+    return sz;
+  }
+
+  // Rotate with "R" during placement
+  if (!window._bcRotateKey) {
+    window._bcRotateKey = true;
+    window.addEventListener('keydown', (e) => {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'r' && state.active) {
+        state.yawDeg = (state.yawDeg + 90) % 360;
+        if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
+        e.preventDefault();
+      }
+    });
+  }
+
+  function wireMapInteractions(params = {}) {
+    const { gameMap, getGameStarted, isInMenu, onTryPlace, onCancel } = params;
+    if (!gameMap) return;
+    if (gameMap._bcMapWired) return; // idempotent
+    gameMap._bcMapWired = true;
+
+    gameMap.addEventListener('mousemove', (e) => {
+      if (!state.active) return;
+      try { updateFromMouse(e); } catch {}
+    });
+
+    gameMap.addEventListener('mousedown', (e) => {
+      if (!(getGameStarted ? getGameStarted() : true)) return;
+      if (isInMenu && isInMenu(e.target)) { e.stopPropagation(); e.preventDefault(); return; }
+      if (e.button === 2) { try { onCancel ? onCancel() : cancel(); } catch {} e.preventDefault(); return; }
+      if (e.button !== 0) return;
+      if (!state.active || !state.valid) return;
+      try { onTryPlace && onTryPlace(state.kind, state.snapX, state.snapY, state.yawDeg || 0); } catch {}
+      e.preventDefault();
+    });
+
+    gameMap.addEventListener('contextmenu', (e) => {
+      if (!(getGameStarted ? getGameStarted() : true)) return;
+      if (!state.active) return;
+      try { onCancel ? onCancel() : cancel(); } catch {}
+      e.preventDefault();
+    });
+
+    if (!window._globalPlacementRmbWired) {
+      window._globalPlacementRmbWired = true;
+      window.addEventListener('mousedown', (e) => {
+        if (!(getGameStarted ? getGameStarted() : true)) return;
+        if (!state.active) return;
+        if (e.button === 2) { try { onCancel ? onCancel() : cancel(); } catch {} e.preventDefault(); }
+      });
+      window.addEventListener('contextmenu', (e) => {
+        if (!(getGameStarted ? getGameStarted() : true)) return;
+        if (!state.active) return;
+        e.preventDefault();
+      });
+    }
+  }
+
+  // Internal placement state (isolated from game.js)
+  const state = {
+    active: false,
+    kind: null,
+    valid: false,
+    yawDeg: 0,
+    snapX: 0,
+    snapY: 0,
+    ghost: null,
+    ghostSprite: null,
+    ghostGrid: null,
+    ghostCells: [],
+  };
+
+  function ensureGhost() {
+    if (state.ghost) return state.ghost;
+    const el = document.createElement('div');
+    el.className = 'bc-ghost';
+    el.style.position = 'absolute';
+    el.style.pointerEvents = 'none';
+    el.style.zIndex = '6';
+    el.style.opacity = '0.85';
+    const sprite = document.createElement('div');
+    sprite.className = 'bc-ghost-sprite';
+    sprite.style.position = 'absolute';
+    sprite.style.left = '0';
+    sprite.style.top = '0';
+    sprite.style.right = '0';
+    sprite.style.bottom = '0';
+    sprite.style.backgroundRepeat = 'no-repeat';
+    sprite.style.backgroundPosition = 'center center';
+    sprite.style.backgroundSize = '100% 100%';
+    sprite.style.transformOrigin = '50% 50%';
+    el.appendChild(sprite);
+    const grid = document.createElement('div');
+    grid.className = 'bc-ghost-grid';
+    grid.style.position = 'absolute';
+    grid.style.left = '0';
+    grid.style.top = '0';
+    grid.style.right = '0';
+    grid.style.bottom = '0';
+    el.appendChild(grid);
+    if (gameMap) gameMap.appendChild(el);
+    state.ghost = el;
+    state.ghostSprite = sprite;
+    state.ghostGrid = grid;
+    return el;
+  }
+
+  function setGhostAsset(url) {
+    if (!state.ghostSprite) return;
+    state.ghostSprite.style.backgroundImage = url ? `url('${url}')` : '';
+  }
+
+  function styleGhostSpriteForKind(kind) {
+    if (!state.ghostSprite) return;
+    // Match placed scaling rules
+    if (kind === 'door' || kind === 'slowtrap' || kind === 'crafting') {
+      state.ghostSprite.style.backgroundSize = 'contain';
+    } else if (kind === 'goldmine' || kind === 'stash') {
+      // Use cover to match placed 2x2 scaling and proportions
+      state.ghostSprite.style.backgroundSize = 'cover';
+    } else if (
+      kind === 'arrow' || kind === 'cannon' || kind === 'melee' ||
+      kind === 'bomb' || kind === 'mage' || kind === 'harvester'
+    ) {
+      // Other 2x2: cover is sufficient and preserves aspect
+      state.ghostSprite.style.backgroundSize = 'cover';
+    } else if (kind === 'wall') {
+      state.ghostSprite.style.backgroundSize = 'contain';
+    } else {
+      state.ghostSprite.style.backgroundSize = '100% 100%';
+    }
+  }
+
+  function rebuildGhostCells(tilesW, tilesH) {
+    if (!state.ghostGrid) return;
+    state.ghostGrid.innerHTML = '';
+    state.ghostCells = [];
+    const total = Math.max(1, tilesW * tilesH);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < total; i++) {
+      const cell = document.createElement('div');
+      cell.className = 'bc-ghost-cell';
+      cell.style.position = 'absolute';
+      cell.style.background = 'rgba(0,0,0,0)';
+      frag.appendChild(cell);
+      state.ghostCells.push(cell);
+    }
+    state.ghostGrid.appendChild(frag);
+  }
+
+  function layoutGhostCells(tilesW, tilesH, tileSize) {
+    const w = tilesW * tileSize;
+    const h = tilesH * tileSize;
+    if (state.ghost) {
+      state.ghost.style.width = `${w}px`;
+      state.ghost.style.height = `${h}px`;
+    }
+    let idx = 0;
+    for (let y = 0; y < tilesH; y++) {
+      for (let x = 0; x < tilesW; x++, idx++) {
+        const c = state.ghostCells[idx];
+        if (!c) continue;
+        c.style.left = `${x * tileSize}px`;
+        c.style.top = `${y * tileSize}px`;
+        c.style.width = `${tileSize}px`;
+        c.style.height = `${tileSize}px`;
+        c.style.outline = '1px solid rgba(0,0,0,0.15)';
+      }
+    }
+  }
+
+  function tintGhost(perCell, overall) {
+    if (!state.ghostCells || !state.ghostCells.length) return;
+    const ok = !!overall;
+    for (let i = 0; i < state.ghostCells.length; i++) {
+      const c = state.ghostCells[i];
+      const valid = (perCell && perCell[i] !== undefined) ? !!perCell[i] : ok;
+      c.style.background = valid ? 'rgba(0, 208, 0, 0.08)' : 'rgba(208, 0, 0, 0.10)';
+      c.style.outlineColor = valid ? 'rgba(0,128,0,0.30)' : 'rgba(160,0,0,0.35)';
+    }
+  }
+
+  function beginPlacement(kind) {
+    state.kind = kind || 'wall';
+    state.active = true;
+    state.valid = false;
+    state.yawDeg = 0;
+    ensureGhost();
+    const a = getBuildAssetsForKind ? getBuildAssetsForKind(state.kind) : null;
+    const url = a && (a.primary || a.fallback);
+    if (url) setGhostAsset(url);
+    styleGhostSpriteForKind(state.kind);
+    // Size the ghost immediately to the correct footprint (before any mousemove)
+    try {
+      const baseSz = getGridSizeForType ? (getGridSizeForType(state.kind) || { width: 1, height: 1 }) : { width: 1, height: 1 };
+      const coerced = coerceFootprint(state.kind, baseSz);
+      const tilesW = coerced.width, tilesH = coerced.height;
+      const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
+      rebuildGhostCells(tilesW, tilesH);
+      layoutGhostCells(tilesW, tilesH, tileSize);
+    } catch {}
+  }
+
+  function cancel() {
+    state.active = false;
+    state.kind = null;
+    state.valid = false;
+    if (state.ghost && state.ghost.parentElement) state.ghost.parentElement.removeChild(state.ghost);
+    state.ghost = null; state.ghostSprite = null; state.ghostGrid = null; state.ghostCells = [];
+    // Clear selection highlight in build menu for parity with example RMB cancel
+    try {
+      if (buildMenu) {
+        const all = buildMenu.querySelectorAll('.build-slot.selected');
+        all.forEach(el => el.classList.remove('selected'));
+      }
+    } catch {}
+  }
+
+  function updateFromMouse(e) {
+    if (!state.active || !state.kind) return;
+    const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
+    const rect = gameMap.getBoundingClientRect();
+    const mx = (e.clientX || 0) - rect.left;
+    const my = (e.clientY || 0) - rect.top;
+    const wx = mx + (ctx.worldX || 0);
+    const wy = my + (ctx.worldY || 0);
+    const sz = getGridSizeForType(state.kind) || { width: 1, height: 1 };
+    const coerced = coerceFootprint(state.kind, sz);
+    const tilesW = coerced.width, tilesH = coerced.height;
+    let snapX = Math.floor(wx / tileSize) * tileSize;
+    let snapY = Math.floor(wy / tileSize) * tileSize;
+    const footW = tilesW * tileSize, footH = tilesH * tileSize;
+    if (typeof adjustSnapToNeighbors === 'function') {
+      try { const adj = adjustSnapToNeighbors(state.kind, snapX, snapY, tilesW, tilesH) || { x: snapX, y: snapY }; snapX = adj.x; snapY = adj.y; } catch {}
+    }
+    state.snapX = snapX; state.snapY = snapY;
+    ensureGhost();
+    rebuildGhostCells(tilesW, tilesH);
+    layoutGhostCells(tilesW, tilesH, tileSize);
+    state.ghost.style.left = `${snapX - (ctx.worldX || 0)}px`;
+    state.ghost.style.top = `${snapY - (ctx.worldY || 0)}px`;
+    const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
+    state.valid = !!res.overall;
+    tintGhost(res.perCell, res.overall);
+    // Apply rotation visual
+    if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
+  }
+
+  function placeKindAt(kind, x, y) {
+    const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
+    const sz = getGridSizeForType(kind || state.kind || 'wall') || { width: 1, height: 1 };
+    const cx = x + (sz.width * tileSize) / 2;
+    const cy = y + (sz.height * tileSize) / 2;
+    try { buildings.push({ type: kind || state.kind || 'wall', x: cx, y: cy }); } catch {}
+  }
+
+  function wireBuildMenuInteractions(params = {}) {
+    const { buildMenu, modeGetter, setMode, showHintBanner, isStashPlaced } = params;
+    if (!buildMenu) return;
+    // Shield build menu from propagating pointer events to the map
+    if (!buildMenu._shielded) {
+      buildMenu._shielded = true;
+      try { buildMenu.addEventListener('mousedown', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
+      try { buildMenu.addEventListener('pointerdown', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
+      try { buildMenu.addEventListener('touchstart', (e) => { e.stopPropagation(); }, { passive: true }); } catch {}
+      try { buildMenu.addEventListener('contextmenu', (e) => { e.stopPropagation(); }, { passive: false }); } catch {}
+    }
+
+    const ensureBuildMode = () => { if (modeGetter && modeGetter() !== 'build' && setMode) setMode('build'); };
+    const needStash = () => !!(isStashPlaced && !isStashPlaced());
+
+    const wireSlot = (selector, onClick) => {
+      const slot = buildMenu.querySelector(selector);
+      if (slot && !slot._wired) {
+        slot._wired = true;
+        slot.addEventListener('click', (e) => {
+          e.stopPropagation();
+          // Ignore clicks when visually disabled (gated)
+          if (slot.classList.contains('disabled')) { e.preventDefault(); return; }
+          ensureBuildMode();
+          if (needStash() && selector !== '.build-slot.stash') { if (showHintBanner) showHintBanner('Place your Gold Stash first'); return; }
+          onClick && onClick(slot);
+          const all = buildMenu.querySelectorAll('.build-slot');
+          all.forEach(el => el.classList.remove('selected'));
+          slot.classList.add('selected');
+        });
+      }
+    };
+
+    wireSlot('.build-slot.stash', () => {
+      // Only one stash allowed per world
+      if (isStashPlaced && isStashPlaced()) return;
+      beginPlacement('stash');
+    });
+    wireSlot('.build-slot.wall', () => beginPlacement('wall'));
+
+    const GENERIC_KINDS = [
+      'door','slowtrap','crafting','arrow','cannon','melee','bomb','mage','goldmine','harvester'
+    ];
+    for (const kind of GENERIC_KINDS) {
+      wireSlot(`.build-slot.${kind}`, () => beginPlacement(kind));
+    }
+  }
+
+  return {
+    get state() { return state; },
+    beginPlacement,
+    cancel,
+    updateFromMouse,
+    placeKindAt,
+    wireBuildMenuInteractions,
+    wireMapInteractions,
+  };
+}

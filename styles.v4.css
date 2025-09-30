@@ -556,8 +556,27 @@ body, html {
 }
 
 @keyframes moonPulse {
-    0% { filter: brightness(0.95); }
-    100% { filter: brightness(1.15); }
+  0% { filter: brightness(0.95); }
+  100% { filter: brightness(1.15); }
+}
+
+/* Gold mine head spin (matches perfect example behavior) */
+@keyframes spin360 {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.entity.build.goldmine .sprite-head.spin {
+    animation: spin360 4s linear infinite; /* adjust duration to taste */
+    transform-origin: 50% 50%;
+}
+
+/* Make Gold Mine head slightly larger by reducing inset */
+.entity.build.goldmine .sprite-head {
+    left: 1% !important;
+    top: 1% !important;
+    right: 1% !important;
+    bottom: 1% !important;
 }
 
 #crosshair-bounds {
