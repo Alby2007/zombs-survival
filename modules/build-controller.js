@@ -315,6 +315,13 @@ export function initBuildController(ctx) {
     const cx = x + (sz.width * tileSize) / 2;
     const cy = y + (sz.height * tileSize) / 2;
     buildings.push({ type: kind || state.kind || 'wall', x: cx, y: cy });
+
+    // Register towers for targeting if needed
+    if (ctx.onTowerPlaced && ['cannon', 'arrow'].includes(kind || state.kind || 'wall')) {
+      // Create a temporary building object for registration
+      const building = { type: kind || state.kind || 'wall', x: cx, y: cy };
+      ctx.onTowerPlaced(building);
+    }
   }
 
   function wireBuildMenuInteractions(params = {}) {

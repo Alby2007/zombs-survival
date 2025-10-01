@@ -8,6 +8,7 @@ export const Has = {
   Collider: new Set(),
   Harvestable: new Set(),
   Type: new Set(),
+  Tower: new Set(), // Towers that need targeting
 };
 
 // Component data storage - Maps for proper garbage collection
@@ -20,6 +21,11 @@ export const HarvestableHits = new Map();
 export const HarvestableYieldKind = new Map();
 export const HarvestableYieldPerHit = new Map();
 export const TypeKind = new Map();
+// Tower targeting components
+export const TowerTargetEid = new Map(); // Target zombie entity ID
+export const TowerTargetX = new Map(); // Target zombie X position
+export const TowerTargetY = new Map(); // Target zombie Y position
+export const TowerHeadEl = new Map(); // Reference to tower head sprite element
 
 let _nextEid = 1;
 const _freedEids = [];
@@ -35,6 +41,7 @@ export function ecsDestroyEntity(eid) {
   Has.Collider.delete(eid);
   Has.Harvestable.delete(eid);
   Has.Type.delete(eid);
+  Has.Tower.delete(eid);
 
   PositionX.delete(eid);
   PositionY.delete(eid);
@@ -45,6 +52,11 @@ export function ecsDestroyEntity(eid) {
   HarvestableYieldKind.delete(eid);
   HarvestableYieldPerHit.delete(eid);
   TypeKind.delete(eid);
+  // Clear tower targeting components
+  TowerTargetEid.delete(eid);
+  TowerTargetX.delete(eid);
+  TowerTargetY.delete(eid);
+  TowerHeadEl.delete(eid);
 
   // Add entity ID back to pool for reuse
   _freedEids.push(eid);

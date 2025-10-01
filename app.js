@@ -10,24 +10,22 @@ import { initLanding } from './modules/landing.js';
 import { updateResourceUI as RU_updateResourceUI } from './modules/resource-ui.js';
 import { initWorldTiles } from './modules/world-tiles.js';
 import { initUILayout } from './modules/ui-layout.js';
-import { setEntityElAssetForKind, setWallElAsset, composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee } from './modules/dom-sprites.js';
-import { initAdminTools } from './modules/admin-tools.js';
 import { initHands } from './modules/hands.js';
 import { initHandheldInventory } from './modules/handheld-inventory.js';
+import { initAdminTools } from './modules/admin-tools.js';
 import { initHarvesting } from './modules/harvesting.js';
 import { initCombat } from './modules/combat.js';
-import { TreeLifecycleManager, TreeState } from './modules/tree-lifecycle.js';
+import { initTowerTargeting } from './modules/tower-targeting.js';
 import { initZombieSystem } from './modules/zombie-system.js';
 import { updateTimebar as TB_updateTimebar, updateWorldTOD as TB_updateWorldTOD } from './modules/timebar.js';
 import { initSaveSystem } from './modules/save-system.js';
-import { createCameraController } from './modules/camera.js';
+import { DEV as LOGGER_DEV, guardCall, guard, debug, warn } from './modules/logger.js';
 import * as CONST from './modules/constants.js';
+import { createCameraController } from './modules/camera.js';
 import { createEventManager } from './modules/event-manager.js';
 import { createFPSMonitor } from './modules/fps-monitor.js';
 import { isInViewport, SpatialHash, PerformanceMonitor } from './modules/performance.js';
-
-import { DEV as LOGGER_DEV, guardCall, guard, debug, warn } from './modules/logger.js';
-import { globalErrorBoundary, protectGameAPI } from './modules/error-boundary.js';
+import { TreeLifecycleManager, TreeState } from './modules/tree-lifecycle.js';
 
 window.addEventListener('DOMContentLoaded', () => {
   console.log('[Zombs] app.js booting (no game.js)');
@@ -819,7 +817,31 @@ window.addEventListener('DOMContentLoaded', () => {
       rebuildCollisionHash();
     },
   });
-  console.log('[Combat] Combat system initialized');
+  // Initialize Tower Targeting System
+  const TowerTargeting = initTowerTargeting({
+    getAllZombies: () => {
+      // Get all zombie entity IDs from ECS
+      const zombies = [];
+      if (Has.Type) {
+        for (const eid of Has.Type) {
+          const kind = TypeKind.get(eid);
+          if (kind === 'zombie') {
+            zombies.push(eid);
+          }
+        }
+      }
+      return zombies;
+    },
+    getZombiePosition: (eid) => {
+      const x = PositionX.get(eid);
+      const y = PositionY.get(eid);
+      return (typeof x === 'number' && typeof y === 'number') ? { x, y } : null;
+    },
+    getZombieHealth: (eid) => {
+      return ZombieHealth.get(eid) || 0;
+    },
+  });
+  console.log('[Tower] Tower targeting system initialized');
 
   // UI Layout module
   const UI = initUILayout({
@@ -897,7 +919,19 @@ window.addEventListener('DOMContentLoaded', () => {
     el.style.height = `${qh}px`;
     el.style.transformOrigin = '50% 50%';
     if (yawDeg) el.style.transform = `rotate(${yawDeg}deg)`;
-    if (kind === 'goldmine') {
+    if (kind === 'stash') {
+      // Stash uses simple background image
+      const a = getBuildAssetsForKind(kind) || {};
+      const url = a.primary || a.fallback || '';
+      console.log(`[Build] Stash asset URL: ${url}`);
+      if (url) {
+        el.style.backgroundImage = `url('${url}')`;
+        el.style.backgroundRepeat = 'no-repeat';
+        el.style.backgroundPosition = 'center center';
+        el.style.backgroundSize = 'cover';
+        console.log(`[Build] Stash background set: ${el.style.backgroundImage}`);
+      }
+    } else if (kind === 'goldmine') {
       guard(() => composeGoldmine(el), 'compose:goldmine');
     } else if (kind === 'mage') {
       guard(() => composeMage(el), 'compose:mage');
@@ -964,6 +998,14 @@ window.addEventListener('DOMContentLoaded', () => {
       collisionHash.insert({ eid, x: cx, y: cy });
       console.log(`[Build] Added ${kind} to collision hash at (${cx.toFixed(1)}, ${cy.toFixed(1)})`);
     }
+
+    // Register towers for targeting
+    if (['cannon', 'arrow'].includes(kind)) {
+      const headEl = el.querySelector('.tower-head, .head');
+      if (headEl) {
+        guardCall(TowerTargeting, 'registerTower', eid, kind, headEl);
+      }
+    }
   }
 
   // Build Controller
@@ -981,6 +1023,20 @@ window.addEventListener('DOMContentLoaded', () => {
     },
     get worldX() { return worldX; },
     get worldY() { return worldY; },
+    onTowerPlaced: (building) => {
+      // Register tower with targeting system when placed
+      if (['cannon', 'arrow'].includes(building.type)) {
+        // Find the building entity and register it for targeting
+        const buildingData = buildings.find(b => b.type === building.type && b.x === building.x && b.y === building.y);
+        if (buildingData && buildingData.el) {
+          // Find the head sprite within the building element
+          const headEl = buildingData.el.querySelector('.tower-head, .head');
+          if (headEl) {
+            guardCall(TowerTargeting, 'registerTower', buildingData.eid, building.type, headEl);
+          }
+        }
+      }
+    },
   });
 
   function setMode(next) {
@@ -1126,6 +1182,9 @@ window.addEventListener('DOMContentLoaded', () => {
       RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
       // Re-assert mode/UI sync after landing screen hides
       guardCall(UI, 'applyMode', mode);
+      
+      // Initialize entities transform so buildings are visible
+      Camera.updateEntitiesTransform();
       
       // Start autosave
       guard(() => SaveSys.startAutosave(() => currentSaveName, 180000), 'save:autosave');
@@ -1290,6 +1349,24 @@ window.addEventListener('DOMContentLoaded', () => {
   // Player is centered via CSS (left/top 50% and translate(-50%,-50%)).
   // Do not override transform here.
   function updatePlayerDom() { /* no-op: CSS handles centering */ }
+
+  function spawnNatureNodeAt(type, x, y) {
+    const el = document.createElement('div');
+    el.className = `entity nature ${type}`;
+    el.style.position = 'absolute';
+    el.style.backgroundRepeat = 'no-repeat';
+    el.style.backgroundSize = '100% 100%';
+    el.style.pointerEvents = 'none';
+    el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
+    el.style.willChange = 'transform';
+    el.style.backgroundImage = (type === 'tree')
+      ? "url('assets/map/nature/entities-tree.svg')"
+      : "url('assets/map/nature/entities-stone.svg')";
+    const node = { type, x, y, el };
+    node.eid = ecsCreateNatureNode(type, x, y, el);
+    natureNodes.push(node);
+    if (entitiesEl) entitiesEl.appendChild(el);
+  }
 
   // Spawn sparse trees at exact world boundary (OOB starts right after tree line)
   // World is now sized to match visual grass edge, so trees go at world boundary
@@ -1574,10 +1651,11 @@ window.addEventListener('DOMContentLoaded', () => {
       }
       profiler.end('tree-lifecycle');
 
-      // Update harvesting swing state
-      guardCall(Harvesting, 'updateSwing');
-      // Update hands with swing state
-      guardCall(Hands, 'update', now);
+      // Update tower targeting and rotations
+      profiler.start('tower-targeting');
+      guardCall(TowerTargeting, 'updateTowerTargeting', now, frameDt);
+      guardCall(TowerTargeting, 'updateAllTowerRotations');
+      profiler.end('tower-targeting');
 
       // Update zombies (movement and AI)
       profiler.start('zombies');
@@ -1661,6 +1739,7 @@ window.addEventListener('DOMContentLoaded', () => {
   computeTileSizeAndGrid();
   WT.buildTiles();
   WT.updateTilesPosition();
+  Camera.updateEntitiesTransform(); // Initialize entities transform at boot
   requestAnimationFrame(frame);
 
   console.log('[Zombs] app.js boot complete');
@@ -1696,6 +1775,10 @@ window.addEventListener('DOMContentLoaded', () => {
         TypeKind.delete(eid);
         Has.Collider.delete(eid);
         ColliderCoreR.delete(eid);
+        Has.Tower.delete(eid);
+
+        // Clean up tower targeting data
+        guardCall(TowerTargeting, 'unregisterTower', eid);
         
         // Remove from entity grid
         if (entityGrid) {

@@ -100,7 +100,10 @@ export function createCameraController(ctx = {}) {
    */
   function updateEntitiesTransform() {
     const entitiesEl = getEntitiesEl();
-    if (!entitiesEl) return;
+    if (!entitiesEl) {
+      console.warn('[Camera] No entitiesEl found!');
+      return;
+    }
     
     const worldX = getWorldX();
     const worldY = getWorldY();
