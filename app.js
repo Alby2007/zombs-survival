@@ -17,6 +17,7 @@ import { initHarvesting } from './modules/harvesting.js';
 import { initCombat } from './modules/combat.js';
 import { initTowerTargeting } from './modules/tower-targeting.js';
 import { initZombieSystem } from './modules/zombie-system.js';
+import { composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee, setWallElAsset, setEntityElAssetForKind } from './modules/dom-sprites.js';
 import { updateTimebar as TB_updateTimebar, updateWorldTOD as TB_updateWorldTOD } from './modules/timebar.js';
 import { initSaveSystem } from './modules/save-system.js';
 import { DEV as LOGGER_DEV, guardCall, guard, debug, warn } from './modules/logger.js';
@@ -1629,6 +1630,8 @@ window.addEventListener('DOMContentLoaded', () => {
       profiler.start('movement');
       stepMovement(now, frameDt);
       updatePlayerDom();
+      guardCall(Harvesting, 'updateSwing');
+      guardCall(Hands, 'update', now);
       profiler.end('movement');
 
       profiler.start('tiles');

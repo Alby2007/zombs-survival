@@ -1,7 +1,7 @@
 // Build asset constants and helpers extracted from game.js
 
 export const BUILD_STASH_ASSET = 'assets/ui/inventory/entities-gold-stash.svg';
-export const BUILD_STASH_BASE_ASSET = 'EXAMPLE CODE/gold-stash-t1-base.svg'; // use example gold-stash base art
+export const BUILD_STASH_BASE_ASSET = 'assets/entity/gold-stash/Base/Tier 1/gold-stash-t1-base.svg'; // use actual gold-stash base art
 
 // Stash footprint and scale
 export const STASH_TILES_W = 2;
@@ -9,35 +9,37 @@ export const STASH_TILES_H = 2;
 export const STASH_SPRITE_SCALE = 1.0; // natural proportions, no over-zoom
 
 // Gold Mine assets (base + rotating head)
-export const BUILD_GOLDMINE_BASE_ASSET = 'EXAMPLE CODE/gold stash/gold-mine-t1-base.svg';
-export const BUILD_GOLDMINE_HEAD_ASSET = 'EXAMPLE CODE/gold stash/gold-mine-t1-head.svg';
+export const BUILD_GOLDMINE_BASE_ASSET = 'assets/entity/Gold mine/Base/Tier 1/gold-mine-t1-base.svg';
+export const BUILD_GOLDMINE_HEAD_ASSET = 'assets/entity/Gold mine/Head/Tier 1/gold-mine-t1-head.svg';
 
 // Mage Tower assets (base + head)
-export const BUILD_MAGETOWER_BASE_ASSET = 'EXAMPLE CODE/mage tower/mage-tower-t1-base.svg';
-export const BUILD_MAGETOWER_HEAD_ASSET = 'EXAMPLE CODE/mage tower/mage-tower-t1-head.svg';
+export const BUILD_MAGETOWER_BASE_ASSET = 'assets/entity/mage tower/Base/Tier 1/mage-tower-t1-base.svg';
+export const BUILD_MAGETOWER_HEAD_ASSET = 'assets/entity/mage tower/Head/Tier 1/mage-tower-t1-head.svg';
 
-// Bomb Tower assets (base + head)
-export const BUILD_BOMBTOWER_BASE_ASSET = 'EXAMPLE CODE/bomb tower/bomb-tower-t1-base.svg';
-export const BUILD_BOMBTOWER_HEAD_ASSET = 'EXAMPLE CODE/bomb tower/bomb-tower-t1-head.svg';
+// Bomb Tower assets (base + head + projectile)
+export const BUILD_BOMBTOWER_BASE_ASSET = 'assets/entity/bomb tower/Base/Tier 1/bomb-tower-t1-base.svg';
+export const BUILD_BOMBTOWER_HEAD_ASSET = 'assets/entity/bomb tower/Head/Tier 1/bomb-tower-t1-head.svg';
+export const BUILD_BOMBTOWER_PROJECTILE_ASSET = 'assets/entity/bomb tower/Projectile/bomb-tower-projectile.svg';
 
 // Melee Tower assets (base + head + middle)
-export const BUILD_MELEETOWER_BASE_ASSET = 'EXAMPLE CODE/melee tower/melee-tower-t1-base.svg';
-export const BUILD_MELEETOWER_HEAD_ASSET = 'EXAMPLE CODE/melee tower/melee-tower-t1-head.svg';
-export const BUILD_MELEETOWER_MIDDLE_ASSET = 'EXAMPLE CODE/melee tower/melee-tower-t1-middle.svg';
+export const BUILD_MELEETOWER_BASE_ASSET = 'assets/entity/Melee tower/Base/Tier 1/melee-tower-t1-base.svg';
+export const BUILD_MELEETOWER_HEAD_ASSET = 'assets/entity/Melee tower/Head/Tier 1/melee-tower-t1-head.svg';
+export const BUILD_MELEETOWER_MIDDLE_ASSET = 'assets/entity/Melee tower/Middle/Tier 1/melee-tower-t1-middle.svg';
 
 // Arrow Tower assets (base + head + projectile)
-export const BUILD_ARROWTOWER_BASE_ASSET = 'EXAMPLE CODE/arrow tower/arrow-tower-t1-base.svg';
-export const BUILD_ARROWTOWER_HEAD_ASSET = 'EXAMPLE CODE/arrow tower/arrow-tower-t1-head.svg';
-export const BUILD_ARROWTOWER_PROJECTILE_ASSET = 'EXAMPLE CODE/arrow tower/arrow-tower-projectile.svg';
+export const BUILD_ARROWTOWER_BASE_ASSET = 'assets/entity/arrow tower/Base/Tier 1/arrow-tower-t1-base.svg';
+export const BUILD_ARROWTOWER_HEAD_ASSET = 'assets/entity/arrow tower/Head/Tier 1/arrow-tower-t1-head.svg';
+export const BUILD_ARROWTOWER_PROJECTILE_ASSET = 'assets/entity/arrow tower/Projectile/arrow-tower-projectile.svg';
 
-// Cannon Tower assets (base + head)
-export const BUILD_CANNONTOWER_BASE_ASSET = 'EXAMPLE CODE/cannon/cannon-tower-t1-base.svg';
-export const BUILD_CANNONTOWER_HEAD_ASSET = 'EXAMPLE CODE/cannon/cannon-tower-t1-head.svg';
+// Cannon Tower assets (base + head + projectile)
+export const BUILD_CANNONTOWER_BASE_ASSET = 'assets/entity/cannon/Base/Tier 1/cannon-tower-t1-base.svg';
+export const BUILD_CANNONTOWER_HEAD_ASSET = 'assets/entity/cannon/Head/Tier 1/cannon-tower-t1-head.svg';
+export const BUILD_CANNONTOWER_PROJECTILE_ASSET = 'assets/entity/cannon/Projectile/cannon-tower-projectile.svg';
 
 // Wall assets and sizing
 export const BUILD_WALL_ASSET = 'assets/ui/inventory/entities-wall.svg';
-export const BUILD_WALL_BASE_ASSET_PRIMARY = 'EXAMPLE CODE/wall/wall-t1-base.svg';
-export const BUILD_WALL_BASE_ASSET_FALLBACK = 'EXAMPLE CODE/wall/wall-t1-base.svg';
+export const BUILD_WALL_BASE_ASSET_PRIMARY = 'assets/entity/wall/wall-t1-base.svg';
+export const BUILD_WALL_BASE_ASSET_FALLBACK = 'assets/entity/wall/wall-t1-base.svg';
 export const BUILD_WALL_FALLBACK_ASSET = BUILD_WALL_ASSET;
 export const WALL_TILES_W = 1;
 export const WALL_TILES_H = 1;
@@ -66,14 +68,14 @@ export const BUILD_COSTS = {
 
 // Generic build base assets map (prefer EXAMPLE CODE/use me when available)
 export const BUILD_BASE_ASSETS = {
-  door: { primary: 'EXAMPLE CODE/door/door-t1-base.svg', fallback: 'EXAMPLE CODE/door/door-t1-base.svg' },
-  slowtrap: { primary: 'EXAMPLE CODE/slow trap/slow-trap-t1-base.svg', fallback: 'EXAMPLE CODE/slow trap/slow-trap-t1-base.svg' },
-  arrow: { primary: 'EXAMPLE CODE/use me/entities-arrow-tower.svg', fallback: 'assets/ui/inventory/entities-arrow-tower.svg' },
-  cannon: { primary: 'EXAMPLE CODE/use me/entities-cannon-tower.svg', fallback: 'assets/ui/inventory/entities-cannon-tower.svg' },
-  melee: { primary: 'EXAMPLE CODE/use me/entities-melee-tower.svg', fallback: 'assets/ui/inventory/entities-melee-tower.svg' },
-  bomb: { primary: 'EXAMPLE CODE/use me/entities-bomb-tower.svg', fallback: 'assets/ui/inventory/entities-bomb-tower.svg' },
-  mage: { primary: 'EXAMPLE CODE/use me/entities-mage-tower.svg', fallback: 'assets/ui/inventory/entities-mage-tower.svg' },
-  goldmine: { primary: 'EXAMPLE CODE/use me/entities-gold-mine.svg', fallback: 'assets/ui/inventory/entities-gold-mine.svg' },
+  door: { primary: 'assets/entity/Door/Base/Tier 1/door-t1-base.svg', fallback: 'assets/entity/Door/Base/Tier 1/door-t1-base.svg' },
+  slowtrap: { primary: 'assets/entity/Slow trap/Base/Tier 1/slow-trap-t1-base.svg', fallback: 'assets/entity/Slow trap/Base/Tier 1/slow-trap-t1-base.svg' },
+  arrow: { primary: 'assets/entity/arrow tower/Base/Tier 1/arrow-tower-t1-base.svg', fallback: 'assets/ui/inventory/entities-arrow-tower.svg' },
+  cannon: { primary: 'assets/entity/cannon/Base/Tier 1/cannon-tower-t1-base.svg', fallback: 'assets/ui/inventory/entities-cannon-tower.svg' },
+  melee: { primary: 'assets/entity/Melee tower/Base/Tier 1/melee-tower-t1-base.svg', fallback: 'assets/ui/inventory/entities-melee-tower.svg' },
+  bomb: { primary: 'assets/entity/bomb tower/Base/Tier 1/bomb-tower-t1-base.svg', fallback: 'assets/ui/inventory/entities-bomb-tower.svg' },
+  mage: { primary: 'assets/entity/mage tower/Base/Tier 1/mage-tower-t1-base.svg', fallback: 'assets/ui/inventory/entities-mage-tower.svg' },
+  goldmine: { primary: 'assets/entity/Gold mine/Base/Tier 1/gold-mine-t1-base.svg', fallback: 'assets/ui/inventory/entities-gold-mine.svg' },
   harvester: { primary: 'EXAMPLE CODE/use me/entities-harvester.svg', fallback: 'assets/ui/inventory/entities-harvester.svg' },
   crafting: { primary: 'assets/ui/inventory/entities-crafting-table.svg', fallback: 'assets/ui/inventory/entities-crafting-table.svg' },
 };
