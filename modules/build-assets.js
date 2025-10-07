@@ -59,6 +59,10 @@ export const GOLDMINE_STONE_COST = 10;
 export const MAGE_WOOD_COST = 30;
 export const MAGE_STONE_COST = 30;
 
+// Nature node assets
+export const BUILD_TREE_ASSET = 'assets/map/nature/entities-tree.svg';
+export const BUILD_STONE_ASSET = 'assets/map/nature/entities-stone.svg';
+
 // Centralized build costs map (extend as needed)
 export const BUILD_COSTS = {
   wall: { wood: WALL_WOOD_COST }, // Not doubled
@@ -72,6 +76,9 @@ export const BUILD_COSTS = {
   door: { wood: 10, stone: 10 },
   slowtrap: { wood: 5, stone: 5 },
   crafting: { wood: 20, stone: 10 },
+  // Nature nodes (admin placement - no cost)
+  tree: {},
+  stone: {},
 };
 
 // Generic build base assets map (prefer EXAMPLE CODE/use me when available)
@@ -114,6 +121,12 @@ export function getBuildAssetsForKind(kind) {
   }
   if (kind === 'stash') {
     return { primary: BUILD_STASH_BASE_ASSET, fallback: BUILD_STASH_ASSET };
+  }
+  if (kind === 'tree') {
+    return { primary: BUILD_TREE_ASSET, fallback: BUILD_TREE_ASSET };
+  }
+  if (kind === 'stone') {
+    return { primary: BUILD_STONE_ASSET, fallback: BUILD_STONE_ASSET };
   }
   return BUILD_BASE_ASSETS[kind] || null;
 }

@@ -93,7 +93,10 @@ export function initHarvesting(ctx = {}) {
     // Require combat mode and pickaxe equipped
     if (getMode() !== 'combat') return;
     const equipped = getEquippedItem();
-    if (equipped !== 'pickaxe') return;
+    if (equipped !== 'pickaxe') {
+      // Only pickaxe can harvest nature
+      return;
+    }
     
     // Must have harvestable entities
     if (!Has.Harvestable || Has.Harvestable.size === 0) {

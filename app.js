@@ -2568,6 +2568,16 @@ window.addEventListener('DOMContentLoaded', () => {
     isInMenu: (target) => !!(buildMenu && target && buildMenu.contains(target)),
     onTryPlace: (kind, x, y, yawDeg = 0) => {
       let placed = false;
+      
+      // Handle nature node placement (tree/stone) - admin only, no limits/costs
+      if (kind === 'tree' || kind === 'stone') {
+        spawnNatureNodeAt(kind, x, y);
+        placed = true;
+        // Keep placement mode active for continuous placement
+        guardCall(BuildCtrl, 'refreshGhostLayout');
+        return;
+      }
+      
       try { if (typeof canPlace === 'function' && !canPlace(kind)) { warn('Place your Gold Stash first'); return; } } catch (e) { warn('[Build] canPlace check:', e); }
       
       // Check building limit
@@ -4115,18 +4125,15 @@ window.addEventListener('DOMContentLoaded', () => {
   if (btnPlaceTree && !btnPlaceTree._wired) {
     btnPlaceTree._wired = true;
     events.on(btnPlaceTree, 'click', () => {
-      const sizeTiles = 4; // tree 4x4
-      const wx = playerWorldX;
-      const wy = playerWorldY;
-      spawnNatureNodeAt('tree', wx, wy);
+      // Use build controller for placement with ghost preview
+      BuildCtrl.beginPlacement('tree');
     });
   }
   if (btnPlaceStone && !btnPlaceStone._wired) {
     btnPlaceStone._wired = true;
     events.on(btnPlaceStone, 'click', () => {
-      const wx = playerWorldX;
-      const wy = playerWorldY;
-      spawnNatureNodeAt('stone', wx, wy);
+      // Use build controller for placement with ghost preview
+      BuildCtrl.beginPlacement('stone');
     });
   }
   if (btnClearSaves && !btnClearSaves._wired) {
