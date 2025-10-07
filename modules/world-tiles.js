@@ -14,6 +14,9 @@ export function initWorldTiles(ctx = {}) {
     GRASS_OOB_SRC,
   } = ctx;
 
+  // Get stash marker element
+  const minimapStash = document.getElementById('minimap-stash');
+
   function computeVisibleGrid() {
     const tileSize = tileSizeRef();
     const colsVisible = Math.ceil(gameMap.clientWidth / tileSize);
@@ -195,6 +198,24 @@ export function initWorldTiles(ctx = {}) {
     minimapDot.style.top = `${dotY}px`;
   }
 
+  function updateMinimapStash(stashWorldX, stashWorldY) {
+    if (!minimap || !minimapStash) return;
+    const tileSize = tileSizeRef();
+    const worldW = WORLD_COLS * tileSize;
+    const worldH = WORLD_ROWS * tileSize;
+    if (worldW <= 0 || worldH <= 0) return;
+    
+    // Convert stash world position to minimap coordinates
+    const nx = Math.min(1, Math.max(0, stashWorldX / worldW));
+    const ny = Math.min(1, Math.max(0, stashWorldY / worldH));
+    const stashX = Math.round(nx * minimap.clientWidth);
+    const stashY = Math.round(ny * minimap.clientHeight);
+    
+    minimapStash.style.left = `${stashX}px`;
+    minimapStash.style.top = `${stashY}px`;
+    minimapStash.style.display = 'block'; // Make visible
+  }
+
   function updateDebugBounds() {
     if (!debugBounds || !crosshair || !boundH || !boundV) return;
     const tileSize = tileSizeRef();
@@ -217,6 +238,7 @@ export function initWorldTiles(ctx = {}) {
     updateOOBMask,
     updateMinimapSize,
     updateMinimapPosition,
+    updateMinimapStash,
     updateDebugBounds,
   };
 }

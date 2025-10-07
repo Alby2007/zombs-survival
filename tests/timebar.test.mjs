@@ -1,51 +1,25 @@
 import { getCycleState } from '../modules/timebar.js';
+import { assert, testSection } from './test-utils.mjs';
 
 const EPS = 0.02;
-function approx(a, b, eps = EPS) { return Math.abs(a - b) <= eps; }
+const approx = (a, b, eps = EPS) => Math.abs(a - b) <= eps;
 
-function test(label, fn) {
-  try { fn(); console.log(`ok - ${label}`); }
-  catch (e) { console.error(`FAIL - ${label}`); console.error(e); process.exit(1); }
-}
-
-// Use t0 = 0 for deterministic elapsed
 const t0 = 0;
 const CYCLE_MS = 120000;
 const FADE_MS = 10000;
 
-// Sunrise start
-test('sunrise at t=0ms', () => {
-  const st = getCycleState(0, t0, CYCLE_MS, FADE_MS);
-  console.assert(st.phaseName === 'sunrise', `expected sunrise, got ${st.phaseName}`);
-  console.assert(approx(st.nightAlpha, 1), `expected nightAlpha ~1, got ${st.nightAlpha}`);
-});
+const cases = [
+  ['sunrise at t=0ms', 0, 'sunrise', (state) => approx(state.nightAlpha, 1)],
+  ['sunrise mid at t=5000ms', 5000, 'sunrise', (state) => approx(state.nightAlpha, 0.5, 0.06)],
+  ['day at t=15000ms', 15000, 'day', (state) => approx(state.nightAlpha, 0)],
+  ['sunset mid at t=65000ms', 65000, 'sunset', (state) => state.nightAlpha > 0.45 && state.nightAlpha < 0.55],
+  ['night at t=80000ms', 80000, 'night', (state) => approx(state.nightAlpha, 1)],
+];
 
-// Sunrise mid
-test('sunrise mid at t=5000ms', () => {
-  const st = getCycleState(5000, t0, CYCLE_MS, FADE_MS);
-  console.assert(st.phaseName === 'sunrise', `expected sunrise, got ${st.phaseName}`);
-  console.assert(approx(st.nightAlpha, 0.5, 0.06), `expected nightAlpha ~0.5, got ${st.nightAlpha}`);
-});
-
-// Day section
-test('day at t=15000ms', () => {
-  const st = getCycleState(15000, t0, CYCLE_MS, FADE_MS);
-  console.assert(st.phaseName === 'day', `expected day, got ${st.phaseName}`);
-  console.assert(approx(st.nightAlpha, 0), `expected nightAlpha ~0, got ${st.nightAlpha}`);
-});
-
-// Sunset mid (between 60000 and 70000)
-test('sunset mid at t=65000ms', () => {
-  const st = getCycleState(65000, t0, CYCLE_MS, FADE_MS);
-  console.assert(st.phaseName === 'sunset', `expected sunset, got ${st.phaseName}`);
-  console.assert(st.nightAlpha > 0.45 && st.nightAlpha < 0.55, `expected nightAlpha ~0.5, got ${st.nightAlpha}`);
-});
-
-// Night section
-test('night at t=80000ms', () => {
-  const st = getCycleState(80000, t0, CYCLE_MS, FADE_MS);
-  console.assert(st.phaseName === 'night', `expected night, got ${st.phaseName}`);
-  console.assert(approx(st.nightAlpha, 1), `expected nightAlpha ~1, got ${st.nightAlpha}`);
-});
-
-console.log('All timebar tests passed.');
+for (const [label, elapsed, expectedPhase, validator] of cases) {
+  testSection(label, () => {
+    const state = getCycleState(elapsed, t0, CYCLE_MS, FADE_MS);
+    assert(state.phaseName === expectedPhase, `expected ${expectedPhase}, got ${state.phaseName}`);
+    assert(validator(state), `unexpected nightAlpha ${state.nightAlpha}`);
+  });
+}

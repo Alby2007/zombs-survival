@@ -1,6 +1,6 @@
 // Combat system for weapons (pickaxe, spear, etc.)
 // Handles damage, swing patterns, and target detection
-import { guard } from './logger.js';
+import { guard, debug } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, SpriteEl } from './ecs.js';
 import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
 
@@ -18,19 +18,28 @@ const ANIMATION_CONFIG = {
   SATURATION_VALUE: 1.2
 };
 
-// Weapon definitions
-const WEAPON_STATS = {
-  pickaxe: {
-    tier1: { damage: 25, pattern: 'sweep', range: 2.0, width: 3, maxTargets: 3 },
-    tier2: { damage: 40, pattern: 'sweep', range: 2.2, width: 3, maxTargets: 3 },
-    tier3: { damage: 60, pattern: 'sweep', range: 2.5, width: 3, maxTargets: 3 },
-  },
-  spear: {
-    tier1: { damage: 35, pattern: 'thrust', range: 3.0, width: 1, maxTargets: 1 },
-    tier2: { damage: 55, pattern: 'thrust', range: 3.5, width: 1, maxTargets: 1 },
-    tier3: { damage: 80, pattern: 'thrust', range: 4.0, width: 1, maxTargets: 1 },
-  },
+// Base weapon stats (tier 1)
+const BASE_WEAPON_STATS = {
+  pickaxe: { damage: 25, pattern: 'sweep', range: 2.0, width: 3, maxTargets: 3 },
+  spear: { damage: 30, pattern: 'sweep', range: 2.5, width: 3, maxTargets: 3 }, // Changed to sweep, hits 3 targets
 };
+
+// Tier scaling: each tier doubles damage from T1
+function getWeaponStats(weaponType, tier) {
+  const base = BASE_WEAPON_STATS[weaponType];
+  if (!base) return null;
+  
+  // T1 = 1x, T2 = 2x, T3 = 4x, T4 = 8x, etc. (exponential scaling)
+  const damageMultiplier = Math.pow(2, tier - 1);
+  
+  return {
+    damage: base.damage * damageMultiplier,
+    pattern: base.pattern,
+    range: base.range,
+    width: base.width,
+    maxTargets: base.maxTargets,
+  };
+}
 
 export function initCombat(ctx = {}) {
   const {
@@ -57,10 +66,8 @@ export function initCombat(ctx = {}) {
 
     if (getMode() !== 'combat') return;
 
-    // Get weapon stats
-    const weaponKey = weaponType;
-    const tierKey = `tier${tier}`;
-    const stats = WEAPON_STATS[weaponKey]?.[tierKey];
+    // Get weapon stats with tier scaling
+    const stats = getWeaponStats(weaponType, tier);
     
     if (!stats) {
       console.warn(`[Combat] Unknown weapon: ${weaponType} tier ${tier}`);
@@ -138,7 +145,7 @@ export function initCombat(ctx = {}) {
       ZombieHealth.set(eid, newHealth);
       hitCount++;
 
-      console.log(`[Combat] Hit zombie ${eid} with ${weaponType} T${tier} for ${stats.damage} damage (${newHealth}/${maxHealth} HP)`);
+      // debug(`[Combat] Hit zombie ${eid} with ${weaponType} T${tier} for ${stats.damage} damage (${newHealth}/${maxHealth} HP)`);
 
       // Update health bar
       if (updateZombieHealthBar) {
@@ -153,16 +160,16 @@ export function initCombat(ctx = {}) {
 
       // Check if zombie died
       if (newHealth <= 0) {
-        console.log(`[Combat] ☠️ Zombie ${eid} killed!`);
+        // debug(`[Combat] ☠️ Zombie ${eid} killed!`);
         if (onZombieKilled) {
           guard(() => onZombieKilled(eid), 'combat:onZombieKilled');
         }
       }
     }
 
-    if (hitCount > 0) {
-      console.log(`[Combat] ${weaponType} T${tier} ${stats.pattern} hit ${hitCount} target(s)`);
-    }
+    // if (hitCount > 0) {
+    //   debug(`[Combat] ${weaponType} T${tier} ${stats.pattern} hit ${hitCount} target(s)`);
+    // }
 
     return hitCount;
   }
@@ -179,17 +186,11 @@ export function initCombat(ctx = {}) {
     }, 90);
   }
 
-  /**
-   * Get weapon stats for display/UI
-   */
-  function getWeaponStats(weaponType, tier) {
-    const weaponKey = weaponType;
-    const tierKey = `tier${tier}`;
-    return WEAPON_STATS[weaponKey]?.[tierKey] || null;
-  }
+  // getWeaponStats is already defined at module level (line 28)
+  // No need to redefine it here
 
   return {
     applyCombatAttack,
-    getWeaponStats,
+    getWeaponStats, // Use the module-level function
   };
 }

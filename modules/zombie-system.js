@@ -1,63 +1,135 @@
-// Zombie system with two classes: base (player-targeting) and stash (gold stash-targeting)
-// Supports multiple colors and tiers
-import { guard } from './logger.js';
+// Zombie system with two classes: player (player-targeting) and stash (gold stash-targeting)
+import { guard, debug, warn, DEV as LOGGER_DEV } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, ecsCreateEntity, SpriteEl, SpriteType } from './ecs.js';
+import { invalidateECSCaches } from './ecs-enhanced.js';
 
 // Zombie ECS components
-export const ZombieClass = new Map(); // 'base' or 'stash'
 export const ZombieColor = new Map(); // 'green', 'blue', 'red', etc.
-export const ZombieTier = new Map(); // 0, 1, 2, etc.
+export const ZombieClass = new Map(); // 'player' or 'stash'
+export const ZombieTier = new Map(); // Tier number (1-10)
 export const ZombieHealth = new Map();
 export const ZombieMaxHealth = new Map();
-export const ZombieSpeed = new Map();
 export const ZombieDamage = new Map();
-export const ZombieTargetX = new Map();
-export const ZombieTargetY = new Map();
-export const ZombieWeaponEl = new Map(); // Reference to weapon sprite element
-export const ZombieAttacking = new Map(); // Boolean: currently attacking
+export const ZombieSpeed = new Map();
+export const ZombieAttacking = new Map(); // Boolean: currently in attack animation
 export const ZombieAttackProgress = new Map(); // 0-1: attack animation progress
 export const ZombieLastAttackTime = new Map(); // Timestamp of last attack
+export const ZombieVelocityX = new Map(); // X velocity in pixels per second
+export const ZombieVelocityY = new Map(); // Y velocity in pixels per second
+export const ZombiePrevX = new Map(); // Previous X position for velocity calculation
+export const ZombiePrevY = new Map(); // Previous Y position for velocity calculation
+export const ZombieTargetX = new Map(); // Target X position for movement
+export const ZombieTargetY = new Map(); // Target Y position for movement
+export const ZombieWeaponEl = new Map(); // Reference to weapon layer element for rotation
 
 // Visual constants
-const ZOMBIE_COLLISION_RADIUS = 30; // Collision radius to prevent overlap (larger for safety)
-const ZOMBIE_SIZE = 48; // Visual size scaled down 25% (was 64px)
-const ZOMBIE_HANDS_WIDTH = 102; // Scaled down 25% (was 136px)
-const ZOMBIE_HANDS_HEIGHT = 47; // Scaled down 25% (was 63px)
-const ZOMBIE_HANDS_ORBIT = 14; // Orbit radius scaled down 25% (was 18px)
+const ZOMBIE_COLLISION_RADIUS = 28; // Collision radius to prevent overlap (reduced slightly)
+const ZOMBIE_SIZE = 42; // Visual size reduced to 42px (was 48px)
+const ZOMBIE_HANDS_ORBIT = 10; // Orbit radius - adjusted for better alignment (was 12)
 const ZOMBIE_ANGLE_OFFSET_DEG = 90; // Rotate so art faces target (match player)
 
+// Weapon dimensions per tier (exact values from SVG width/height attributes)
+const WEAPON_DIMENSIONS = {
+  1: { width: 94, height: 30 },   // T1: Fists - viewBox="0 0 126 40"
+  2: { width: 126, height: 41 },  // T2: Club - viewBox="-22 -10 170 54"
+  3: { width: 126, height: 41 },  // T3: Hammer - viewBox="-22 -10 170 54"
+  4: { width: 150, height: 44 },  // T4: Axe - viewBox="0 0 240 70"
+  5: { width: 150, height: 43 },  // T5: Mace - viewBox="0 0 240 72"
+  6: { width: 150, height: 42 },  // T6: Sword - viewBox="0 0 260 70"
+  7: { width: 180, height: 52 },  // T7: Spear - viewBox="-85 -11 308 88"
+  8: { width: 180, height: 52 },  // T8: Pike - viewBox="-85 -11 308 88"
+  9: { width: 180, height: 52 },  // T9: Halberd - viewBox="-85 -11 308 88"
+  10: { width: 150, height: 54 }, // T10: Legendary - viewBox="0 0 308 110"
+};
+
 // Attack constants
-const ZOMBIE_ATTACK_RANGE = 30; // Attack if player within 30px
+// Player collision radius (18px) + Zombie collision radius (28px) = 46px minimum distance
+// Zombie hands orbit 10px from center, so closest hands can be is ~36px
+// Attack range must be > 36px to allow attacks!
+const ZOMBIE_ATTACK_RANGE = 40; // Attack if hands within 40px (reduced from 50px for more accurate melee)
 const ZOMBIE_ATTACK_DURATION_MS = 400; // Attack animation duration
 const ZOMBIE_ATTACK_COOLDOWN_MS = 1000; // 1 second between attacks
 const ZOMBIE_ATTACK_ORBIT_EXTENSION = 12; // Push hands forward by 12px during attack
 
 // Zombie type definitions: stats by tier (multipliers applied per tier)
+// Tier 0 = 5 dmg player / 10 dmg stash
+// Tier 1 = 10 dmg player / 20 dmg stash  
+// Tier 2 = 15 dmg player / 30 dmg stash
+// Tier 3 = 20 dmg player / 40 dmg stash
 const ZOMBIE_TIER_STATS = {
   0: { healthMult: 1.0, speedMult: 1.0, damageMult: 1.0 },
-  1: { healthMult: 1.5, speedMult: 1.2, damageMult: 1.3 },
-  2: { healthMult: 2.0, speedMult: 1.4, damageMult: 1.6 },
-  3: { healthMult: 3.0, speedMult: 1.6, damageMult: 2.0 },
+  1: { healthMult: 1.5, speedMult: 1.2, damageMult: 2.0 },
+  2: { healthMult: 2.0, speedMult: 1.4, damageMult: 3.0 },
+  3: { healthMult: 3.0, speedMult: 1.6, damageMult: 4.0 },
 };
 
 // Base stats for zombie classes
+// Player-targeting zombies deal half damage compared to stash-targeting zombies
+// Speed reduced by 40% (200 → 120) for better gameplay balance
+// Damage reduced by 35% (5 → 3.25, 10 → 6.5) for better building survivability
+// Health reduced by 30% (90 → 63) for faster-paced combat
 const ZOMBIE_CLASS_BASE_STATS = {
-  base: { health: 100, speed: 200, damage: 40 },
-  stash: { health: 150, speed: 160, damage: 15 },
+  player: { health: 63, speed: 120, damage: 3.25 },   // Attacks player (3.25/6.5/9.75/13 by tier)
+  stash: { health: 63, speed: 120, damage: 6.5 },     // Attacks stash (6.5/13/19.5/26 by tier)
 };
 
-// Asset path generator
+// Asset path generator with graceful fallbacks
+const AVAILABLE_ZOMBIE_ASSETS = {
+  green: {
+    1: {
+      base: 'assets/zombies/green/zombie-green-t1-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t1-weapon.svg',
+    },
+    2: {
+      base: 'assets/zombies/green/zombie-green-t2-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t2-weapon.svg',
+    },
+    3: {
+      base: 'assets/zombies/green/zombie-green-t3-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t3-weapon.svg',
+    },
+    4: {
+      base: 'assets/zombies/green/zombie-green-t4-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t4-weapon.svg',
+    },
+    5: {
+      base: 'assets/zombies/green/zombie-green-t5-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t5-weapon.svg',
+    },
+    6: {
+      base: 'assets/zombies/green/zombie-green-t6-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t6-weapon.svg',
+    },
+    7: {
+      base: 'assets/zombies/green/zombie-green-t7-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t7-weapon.svg',
+    },
+    8: {
+      base: 'assets/zombies/green/zombie-green-t8-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t8-weapon.svg',
+    },
+    9: {
+      base: 'assets/zombies/green/zombie-green-t9-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t9-weapon.svg',
+    },
+    10: {
+      base: 'assets/zombies/green/zombie-green-t10-base.svg',
+      weapon: 'assets/zombies/green/zombie-green-t10-weapon.svg',
+    },
+  },
+};
+
 function getZombieAssets(color, tier) {
-  return {
-    base: `EXAMPLE%20CODE/zombies/zombie-${color}-t${tier}-base.svg`,
-    weapon: `EXAMPLE%20CODE/zombies/zombie-${color}-t${tier}-weapon.svg`,
-  };
+  const colorAssets = AVAILABLE_ZOMBIE_ASSETS[color] || AVAILABLE_ZOMBIE_ASSETS.green;
+  const tierAssets = (colorAssets && colorAssets[tier]) || colorAssets[1]; // Fallback to T1 instead of T0
+  const { base, weapon } = tierAssets;
+  return { base, weapon };
 }
 
 /**
  * Initialize zombie system
  */
-export function initZombieSystem({ entitiesEl, tileSize }) {
+export function initZombieSystem({ entitiesEl, tileSize, upsertCollider, removeCollider, queryNearby }) {
   if (!entitiesEl) throw new Error('entitiesEl required');
   
   const zombies = [];
@@ -71,6 +143,9 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
   function updateZombieHands(eid, angleRad, attackProgress) {
     const handsLayer = ZombieWeaponEl.get(eid);
     if (!handsLayer) return;
+    
+    // Safety check: ensure handsLayer is still in DOM
+    if (!handsLayer.parentElement) return;
     
     const handsSprite = handsLayer.querySelector('.zombie-held-sprite');
     if (!handsSprite) return;
@@ -101,16 +176,26 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
    * Spawn a zombie at a given position
    * @param {number} x - World X position
    * @param {number} y - World Y position
-   * @param {string} zombieClass - 'base' (targets player) or 'stash' (targets gold stash)
+   * @param {string} zombieClass - 'player' (targets player) or 'stash' (targets gold stash)
    * @param {string} color - Zombie color ('green', 'blue', 'red', etc.)
    * @param {number} tier - Zombie tier (0, 1, 2, etc.)
    * @returns {number} Entity ID
    */
-  function spawnZombie(x, y, zombieClass = 'base', color = 'green', tier = 0) {
+  function spawnZombie(x, y, zombieClass = 'player', color = 'green', tier = 1) {
     const eid = ecsCreateEntity();
+    
+    // Debug: Log spawn attempt
+    if (LOGGER_DEV) {
+      console.log(`[Zombie] spawnZombie called: x=${x}, y=${y}, class=${zombieClass}, color=${color}, tier=${tier}, eid=${eid}`);
+    }
     
     // Get assets for this color/tier
     const assets = getZombieAssets(color, tier);
+    
+    if (!assets || !assets.base || !assets.weapon) {
+      console.error(`[Zombie] Failed to get assets for ${color} T${tier}:`, assets);
+      return null;
+    }
     
     // Position
     Has.Position.add(eid);
@@ -141,16 +226,19 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     handsLayer.style.height = '0';
     handsLayer.style.pointerEvents = 'none';
     
+    // Get tier-specific weapon dimensions
+    const weaponDims = WEAPON_DIMENSIONS[tier] || WEAPON_DIMENSIONS[1];
+    
     const handsSprite = document.createElement('div');
     handsSprite.className = 'zombie-held-sprite';
     handsSprite.style.position = 'absolute';
     handsSprite.style.left = '0';
     handsSprite.style.top = '0';
-    handsSprite.style.width = `${ZOMBIE_HANDS_WIDTH}px`;
-    handsSprite.style.height = `${ZOMBIE_HANDS_HEIGHT}px`;
+    handsSprite.style.width = `${weaponDims.width}px`;
+    handsSprite.style.height = `${weaponDims.height}px`;
     handsSprite.style.backgroundRepeat = 'no-repeat';
     handsSprite.style.backgroundPosition = 'center center';
-    handsSprite.style.backgroundSize = 'contain';
+    handsSprite.style.backgroundSize = 'contain'; // Use contain with tier-specific dimensions
     handsSprite.style.backgroundImage = `url('${assets.weapon}')`;
     handsSprite.style.transformOrigin = '50% 50%';
     handsSprite.style.pointerEvents = 'none';
@@ -169,34 +257,33 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     baseLayer.style.pointerEvents = 'none';
     el.appendChild(baseLayer);
     
-    // Health bar (only for base zombies, not stash zombies)
-    if (zombieClass === 'base') {
-      const healthBar = document.createElement('div');
-      healthBar.className = 'zombie-healthbar';
-      healthBar.style.position = 'absolute';
-      healthBar.style.bottom = '-8px'; // 8px below zombie
-      healthBar.style.left = '50%';
-      healthBar.style.transform = 'translateX(-50%)';
-      healthBar.style.width = '50px';
-      healthBar.style.height = '4px';
-      healthBar.style.background = 'rgba(0, 0, 0, 0.3)';
-      healthBar.style.borderRadius = '2px';
-      healthBar.style.pointerEvents = 'none';
-      
-      const healthBarFill = document.createElement('div');
-      healthBarFill.className = 'zombie-healthbar-fill';
-      healthBarFill.style.position = 'absolute';
-      healthBarFill.style.left = '0';
-      healthBarFill.style.top = '0';
-      healthBarFill.style.height = '100%';
-      healthBarFill.style.width = '100%'; // Will be updated based on health
-      healthBarFill.style.background = '#E74C3C'; // Red color
-      healthBarFill.style.borderRadius = '2px';
-      healthBarFill.style.transition = 'width 0.2s ease';
-      
-      healthBar.appendChild(healthBarFill);
-      el.appendChild(healthBar);
-    }
+    // Health bar (for all zombies, hidden until they take damage)
+    const healthBar = document.createElement('div');
+    healthBar.className = 'zombie-healthbar';
+    healthBar.style.position = 'absolute';
+    healthBar.style.bottom = '-8px'; // 8px below zombie
+    healthBar.style.left = '50%';
+    healthBar.style.transform = 'translateX(-50%)';
+    healthBar.style.width = '50px';
+    healthBar.style.height = '4px';
+    healthBar.style.background = 'rgba(0, 0, 0, 0.3)';
+    healthBar.style.borderRadius = '2px';
+    healthBar.style.pointerEvents = 'none';
+    healthBar.style.display = 'none'; // Hidden until damage taken
+    
+    const healthBarFill = document.createElement('div');
+    healthBarFill.className = 'zombie-healthbar-fill';
+    healthBarFill.style.position = 'absolute';
+    healthBarFill.style.left = '0';
+    healthBarFill.style.top = '0';
+    healthBarFill.style.height = '100%';
+    healthBarFill.style.width = '100%'; // Will be updated based on health
+    healthBarFill.style.background = '#E74C3C'; // Red color
+    healthBarFill.style.borderRadius = '2px';
+    healthBarFill.style.transition = 'width 0.2s ease';
+    
+    healthBar.appendChild(healthBarFill);
+    el.appendChild(healthBar);
     
     entitiesEl.appendChild(el);
     
@@ -213,6 +300,9 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     // Collider component (player collides with zombies)
     Has.Collider.add(eid);
     ColliderCoreR.set(eid, ZOMBIE_COLLISION_RADIUS);
+    if (typeof upsertCollider === 'function') {
+      upsertCollider(eid, { eid, x, y, r: ZOMBIE_COLLISION_RADIUS, kind: 'zombie' });
+    }
     
     // Zombie-specific components
     ZombieClass.set(eid, zombieClass);
@@ -237,13 +327,22 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     ZombieAttackProgress.set(eid, 0);
     ZombieLastAttackTime.set(eid, 0);
     
+    // Initialize velocity tracking for predictive aiming
+    ZombieVelocityX.set(eid, 0);
+    ZombieVelocityY.set(eid, 0);
+    ZombiePrevX.set(eid, x);
+    ZombiePrevY.set(eid, y);
+    
     // Initialize target (will be updated in updateZombies)
     ZombieTargetX.set(eid, x);
     ZombieTargetY.set(eid, y);
     
     zombies.push({ eid, class: zombieClass, color, tier, x, y, el });
     
-    console.log(`[Zombie] Spawned ${color} T${tier} ${zombieClass} zombie at (${x.toFixed(0)}, ${y.toFixed(0)}) - HP:${health} SPD:${speed} DMG:${damage} eid=${eid}`);
+    // Invalidate ECS query caches after creating zombie entity
+    invalidateECSCaches();
+    
+    // debug(`[Zombie] Spawned ${color} T${tier} ${zombieClass} zombie at (${x.toFixed(0)}, ${y.toFixed(0)}) - HP:${health} SPD:${speed} DMG:${damage} eid=${eid}`);
     
     return eid;
   }
@@ -252,15 +351,27 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
    * Update all zombies - movement and targeting
    * @param {number} dt - Delta time in seconds
    * @param {object} player - Player position { x, y }
-   * @param {object} goldStash - Gold stash position { x, y } or null
+   * @param {object} goldStash - Gold stash position { x, y, eid } or null
    * @param {number} now - Current timestamp from performance.now()
    * @param {function} onDamagePlayer - Callback when zombie damages player (damage: number)
+   * @param {function} onDamageBuilding - Callback when zombie damages building (buildingEid: number, damage: number)
    */
-  function updateZombies(dt, player, goldStash, now, onDamagePlayer) {
+  function updateZombies(dt, player, goldStash, now, onDamagePlayer, onDamageBuilding) {
     if (zombies.length === 0) return;
     if (!player || !now) {
-      console.warn('[Zombie] updateZombies called with missing params:', { player, now });
+      warn('[Zombie] updateZombies called with missing params:', { player, now });
       return;
+    }
+    
+    // Debug: log callback status once per second
+    if (LOGGER_DEV && Math.random() < 0.016) {
+      console.log(`[Zombie] updateZombies callbacks: onDamagePlayer=${!!onDamagePlayer}, onDamageBuilding=${!!onDamageBuilding}`);
+    }
+    
+    // Debug: Log zombie count and positions
+    if (LOGGER_DEV && Math.random() < 0.02) { // 2% chance per frame
+      const positions = zombies.slice(0, 3).map(z => `${z.eid}:(${z.x?.toFixed(0)},${z.y?.toFixed(0)})`).join(', ');
+      console.log(`[Zombie] Updating ${zombies.length} zombies. First 3: ${positions}. Stash: (${goldStash?.x?.toFixed(0)},${goldStash?.y?.toFixed(0)})`);
     }
     
     for (const zombie of zombies) {
@@ -272,123 +383,279 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
       const x = PositionX.get(eid);
       const y = PositionY.get(eid);
       
-      // Skip movement if speed is 0 (still update hands rotation)
-      if (speed === 0) {
-        // Still calculate target for hands rotation
-        let targetX, targetY;
-        if (zombieClass === 'stash' && goldStash) {
-          targetX = goldStash.x;
-          targetY = goldStash.y;
-        } else if (player) {
-          targetX = player.x;
-          targetY = player.y;
-        } else {
-          continue;
-        }
-        
-        // Calculate distance to target and hands position
-        const dx = targetX - x;
-        const dy = targetY - y;
-        const angleRad = Math.atan2(dy, dx);
-        
-        // Calculate hands world position (not just orbit offset)
-        const handsWorldX = x + Math.cos(angleRad) * ZOMBIE_HANDS_ORBIT;
-        const handsWorldY = y + Math.sin(angleRad) * ZOMBIE_HANDS_ORBIT;
-        
-        // Distance from hands to player (collision detection from hands, not zombie center)
-        const handsDx = targetX - handsWorldX;
-        const handsDy = targetY - handsWorldY;
-        const handsDist = Math.hypot(handsDx, handsDy);
-        
-        // Attack logic: check if hands are in range of target
-        const isAttacking = ZombieAttacking.get(eid) || false;
-        const lastAttackTime = ZombieLastAttackTime.get(eid) || 0;
-        const canAttack = !isAttacking && (now - lastAttackTime) >= ZOMBIE_ATTACK_COOLDOWN_MS;
-        
-        if (handsDist <= ZOMBIE_ATTACK_RANGE && canAttack) {
-          // Start attack
-          ZombieAttacking.set(eid, true);
-          ZombieAttackProgress.set(eid, 0);
-          ZombieLastAttackTime.set(eid, now);
-          
-          // Deal damage at start of attack
-          const damage = ZombieDamage.get(eid) || 10;
-          if (onDamagePlayer) onDamagePlayer(damage);
-          console.log(`[Zombie] eid=${eid} attacked for ${damage} damage!`);
-        }
-        
-        // Update attack animation
-        if (isAttacking) {
-          const attackProgress = ZombieAttackProgress.get(eid) || 0;
-          const newProgress = Math.min(1, attackProgress + (dt * 1000 / ZOMBIE_ATTACK_DURATION_MS));
-          ZombieAttackProgress.set(eid, newProgress);
-          
-          if (newProgress >= 1) {
-            // Attack finished
-            ZombieAttacking.set(eid, false);
-            ZombieAttackProgress.set(eid, 0);
-          }
-        }
-        
-        // Update hands rotation with attack animation
-        updateZombieHands(eid, angleRad, ZombieAttackProgress.get(eid) || 0);
-        continue;
+      // Safety: Skip if position data is invalid
+      if (typeof x !== 'number' || typeof y !== 'number') continue;
+      
+      // Debug: log zombie class occasionally
+      if (LOGGER_DEV && Math.random() < 0.01) {
+        console.log(`[Zombie] eid=${eid} class="${zombieClass}" at (${x.toFixed(0)}, ${y.toFixed(0)})`);
       }
       
       // Determine target based on zombie class
       let targetX, targetY;
       if (zombieClass === 'stash' && goldStash) {
-        // Stash zombies go to gold stash
         targetX = goldStash.x;
         targetY = goldStash.y;
       } else if (player) {
-        // Base zombies (or stash zombies without a stash) go to player
         targetX = player.x;
         targetY = player.y;
       } else {
-        // No target, don't move
         continue;
       }
       
-      // Calculate direction to target
+      // Calculate distance and angle to target
       const dx = targetX - x;
       const dy = targetY - y;
       const dist = Math.hypot(dx, dy);
+      const angleRad = Math.atan2(dy, dx);
       
-      // Stop if close enough (within collision radius + small buffer)
-      if (dist < ZOMBIE_COLLISION_RADIUS + 10) {
+      // Calculate hands world position
+      const handsWorldX = x + Math.cos(angleRad) * ZOMBIE_HANDS_ORBIT;
+      const handsWorldY = y + Math.sin(angleRad) * ZOMBIE_HANDS_ORBIT;
+      const handsDx = targetX - handsWorldX;
+      const handsDy = targetY - handsWorldY;
+      const handsDist = Math.hypot(handsDx, handsDy);
+      
+      // Attack logic (works for both moving and stationary zombies)
+      const isAttacking = ZombieAttacking.get(eid) || false;
+      const lastAttackTime = ZombieLastAttackTime.get(eid) || 0;
+      const canAttack = !isAttacking && (now - lastAttackTime) >= ZOMBIE_ATTACK_COOLDOWN_MS;
+      
+      // Find buildings blocking the path (ONLY for stash-class zombies)
+      // Player-class zombies ignore obstacles and only attack the player
+      let attackTargetEid = null;
+      let attackTargetKind = null;
+      
+      if (zombieClass === 'stash' && onDamageBuilding && typeof queryNearby === 'function') {
+        // Check for buildings in attack range that are blocking path
+        const nearby = queryNearby(handsWorldX, handsWorldY, ZOMBIE_ATTACK_RANGE);
+        let closestDist = Infinity;
+        
+        // Debug: log nearby entities occasionally
+        if (LOGGER_DEV && Math.random() < 0.01 && Array.isArray(nearby) && nearby.length > 0) {
+          console.log(`[Zombie] eid=${eid} queryNearby found ${nearby.length} entities:`, nearby.map(e => `${TypeKind.get(e.eid)}:${e.eid}`).join(', '));
+        }
+        
+        if (Array.isArray(nearby)) {
+          for (const entry of nearby) {
+            if (!entry || entry.eid === eid) continue;
+            const kind = entry.kind || TypeKind.get(entry.eid);
+            
+            // Skip non-buildings
+            if (kind === 'zombie' || !kind) continue;
+            if (!TypeKind.has(entry.eid)) continue;
+            
+            // Calculate distance from zombie hands to building
+            const bx = entry.x ?? PositionX.get(entry.eid);
+            const by = entry.y ?? PositionY.get(entry.eid);
+            if (typeof bx !== 'number' || typeof by !== 'number') continue;
+            
+            const bdx = bx - handsWorldX;
+            const bdy = by - handsWorldY;
+            const bdist = Math.hypot(bdx, bdy);
+            
+            // Get building collision radius to account for building size
+            const buildingRadius = ColliderCoreR.get(entry.eid) || 32;
+            const effectiveAttackRange = ZOMBIE_ATTACK_RANGE + buildingRadius;
+            
+            // Attack closest building that's actually within melee range
+            if (bdist <= effectiveAttackRange && bdist < closestDist) {
+              closestDist = bdist;
+              attackTargetEid = entry.eid;
+              attackTargetKind = kind;
+            }
+          }
+        }
+      }
+      
+      // If no building blocking, try to attack main target
+      if (!attackTargetEid && handsDist <= ZOMBIE_ATTACK_RANGE) {
+        if (zombieClass === 'stash' && goldStash && goldStash.eid && onDamageBuilding) {
+          attackTargetEid = goldStash.eid;
+          attackTargetKind = 'stash';
+        } else if (zombieClass === 'player' && onDamagePlayer) {
+          attackTargetEid = 'player';
+          // Debug log when player zombie is in range
+          if (LOGGER_DEV && Math.random() < 0.1) {
+            console.log(`[Zombie] eid=${eid} (${zombieClass}) targeting player - handsDist=${handsDist.toFixed(0)}px, range=${ZOMBIE_ATTACK_RANGE}px`);
+          }
+        }
+      }
+      
+      // Debug: log when zombie is close but not attacking
+      if (LOGGER_DEV && !attackTargetEid && handsDist <= ZOMBIE_ATTACK_RANGE + 50 && Math.random() < 0.01) {
+        console.log(`[Zombie] eid=${eid} close to target (${handsDist.toFixed(0)}px) but no attackTarget. zombieClass="${zombieClass}", goldStash=${!!goldStash}, goldStash.eid=${goldStash?.eid}, onDamagePlayer=${!!onDamagePlayer}, onDamageBuilding=${!!onDamageBuilding}`);
+      }
+      
+      // Perform attack
+      if (attackTargetEid && canAttack) {
+        ZombieAttacking.set(eid, true);
+        ZombieAttackProgress.set(eid, 0);
+        ZombieLastAttackTime.set(eid, now);
+        
+        const damage = ZombieDamage.get(eid) || 10;
+        
+        if (attackTargetEid === 'player' && onDamagePlayer) {
+          onDamagePlayer(damage);
+          if (LOGGER_DEV) console.log(`[Zombie] eid=${eid} (${zombieClass}) attacked player for ${damage} damage!`);
+        } else if (zombieClass === 'stash' && onDamageBuilding) {
+          // Only stash-targeting zombies can damage buildings
+          onDamageBuilding(attackTargetEid, damage);
+          if (LOGGER_DEV) console.log(`[Zombie] eid=${eid} (${zombieClass}) attacked ${attackTargetKind} ${attackTargetEid} for ${damage} damage!`);
+        }
+      }
+      
+      // Update attack animation
+      if (isAttacking) {
+        const attackProgress = ZombieAttackProgress.get(eid) || 0;
+        const newProgress = Math.min(1, attackProgress + (dt * 1000 / ZOMBIE_ATTACK_DURATION_MS));
+        ZombieAttackProgress.set(eid, newProgress);
+        
+        if (newProgress >= 1) {
+          ZombieAttacking.set(eid, false);
+          ZombieAttackProgress.set(eid, 0);
+        }
+      }
+      
+      // Update hands rotation
+      updateZombieHands(eid, angleRad, ZombieAttackProgress.get(eid) || 0);
+      
+      // Skip movement if speed is 0
+      if (speed === 0) {
         continue;
+      }
+      
+      // Stop if close enough - don't try to push through collision
+      // Collision forces minimum distance of 46px (18px player + 28px zombie)
+      // Stop at 40px to avoid constant collision pushing
+      if (dist < 40) {
+        continue;
+      }
+      
+      // Check if zombie is inside a slow trap (40% speed reduction while inside)
+      let effectiveSpeed = speed;
+      if (typeof queryNearby === 'function') {
+        const nearbyTraps = queryNearby(x, y, ZOMBIE_COLLISION_RADIUS + 40);
+        if (Array.isArray(nearbyTraps)) {
+          for (const trap of nearbyTraps) {
+            if (!trap) continue;
+            const trapKind = trap.kind || TypeKind.get(trap.eid);
+            if (trapKind === 'slowtrap') {
+              // Check if zombie center is inside the trap
+              const trapX = trap.x ?? PositionX.get(trap.eid);
+              const trapY = trap.y ?? PositionY.get(trap.eid);
+              if (typeof trapX === 'number' && typeof trapY === 'number') {
+                const trapRadius = trap.r ?? ColliderCoreR.get(trap.eid) ?? 32;
+                const distToTrap = Math.hypot(x - trapX, y - trapY);
+                if (distToTrap <= trapRadius) {
+                  // Inside slow trap - reduce speed by 40%
+                  effectiveSpeed = speed * 0.6;
+                  if (LOGGER_DEV && Math.random() < 0.01) { // Log occasionally to avoid spam
+                    console.log(`[SlowTrap] Zombie ${eid} slowed: ${speed.toFixed(0)} -> ${effectiveSpeed.toFixed(0)} px/s`);
+                  }
+                  break; // Only apply slow once even if multiple traps overlap
+                }
+              }
+            }
+          }
+        }
       }
       
       // Move towards target
       const ux = dx / dist;
       const uy = dy / dist;
-      const newX = x + ux * speed * dt;
-      const newY = y + uy * speed * dt;
+      let newX = x + ux * effectiveSpeed * dt;
+      let newY = y + uy * effectiveSpeed * dt;
+
+      // Resolve collisions with world obstacles
+      if (typeof queryNearby === 'function') {
+        const nearby = queryNearby(newX, newY, ZOMBIE_COLLISION_RADIUS + 80);
+        if (Array.isArray(nearby)) {
+          for (const entry of nearby) {
+            if (!entry || entry.eid === eid) continue;
+            const kind = entry.kind || TypeKind.get(entry.eid);
+            if (kind === 'zombie') continue;
+            
+            // Slow traps are passable - zombies walk through them (but get slowed)
+            if (kind === 'slowtrap') continue;
+            
+            // Zombies collide with buildings normally
+            // They will attack buildings when blocked
+
+            let obstacleRadius = entry.r;
+            if (typeof obstacleRadius !== 'number') {
+              obstacleRadius = ColliderCoreR.get(entry.eid) || 0;
+            }
+            if (obstacleRadius <= 0) continue;
+
+            const ox = entry.x ?? PositionX.get(entry.eid);
+            const oy = entry.y ?? PositionY.get(entry.eid);
+            if (typeof ox !== 'number' || typeof oy !== 'number') continue;
+
+            const dxObs = newX - ox;
+            const dyObs = newY - oy;
+            const distObs = Math.hypot(dxObs, dyObs) || 0.0001;
+
+            const required = obstacleRadius + ZOMBIE_COLLISION_RADIUS;
+
+            if (distObs < required) {
+              const push = required - distObs;
+              const uxObs = dxObs / distObs;
+              const uyObs = dyObs / distObs;
+              newX += uxObs * push;
+              newY += uyObs * push;
+            }
+          }
+        }
+      }
+
+      // Calculate velocity (pixels per second) for predictive aiming
+      const prevX = ZombiePrevX.get(eid);
+      const prevY = ZombiePrevY.get(eid);
+      if (typeof prevX === 'number' && typeof prevY === 'number' && dt > 0) {
+        const vx = (newX - prevX) / dt;
+        const vy = (newY - prevY) / dt;
+        ZombieVelocityX.set(eid, vx);
+        ZombieVelocityY.set(eid, vy);
+      }
       
       // Update position
       PositionX.set(eid, newX);
       PositionY.set(eid, newY);
+      if (typeof upsertCollider === 'function') {
+        upsertCollider(eid, { eid, x: newX, y: newY, r: ColliderCoreR.get(eid) || ZOMBIE_COLLISION_RADIUS, kind: 'zombie' });
+      }
       ZombieTargetX.set(eid, targetX);
       ZombieTargetY.set(eid, targetY);
+      
+      // Store current position for next frame's velocity calculation
+      ZombiePrevX.set(eid, newX);
+      ZombiePrevY.set(eid, newY);
       
       // Update zombie record
       zombie.x = newX;
       zombie.y = newY;
       
-      // Update hands rotation with attack animation (for moving zombies)
-      const angleRad = Math.atan2(dy, dx);
-      updateZombieHands(eid, angleRad, ZombieAttackProgress.get(eid) || 0);
+      // Hands rotation already updated above
     }
   }
   
   /**
-   * Render all zombies (update DOM positions)
+   * Render all zombies with viewport culling
    * @param {number} worldX - Camera X offset
    * @param {number} worldY - Camera Y offset
+   * @param {number} viewW - Viewport width (optional, for culling)
+   * @param {number} viewH - Viewport height (optional, for culling)
    */
-  function renderZombies(worldX, worldY) {
+  function renderZombies(worldX, worldY, viewW, viewH) {
     if (zombies.length === 0) return;
+    
+    // Enable viewport culling if viewport dimensions provided
+    const cullingEnabled = (typeof viewW === 'number' && typeof viewH === 'number');
+    const cullMargin = 200; // Render margin beyond viewport edges
+    
+    let rendered = 0;
+    let culled = 0;
     
     for (let i = 0; i < zombies.length; i++) {
       const zombie = zombies[i];
@@ -399,9 +666,26 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
       const y = PositionY.get(eid);
       const el = SpriteEl.get(eid);
       
-      if (!el) {
-        console.warn(`[Zombie] Zombie ${i} has no element!`);
+      // Safety: Skip if element is missing or position is invalid
+      if (!el || typeof x !== 'number' || typeof y !== 'number') {
+        if (!el && LOGGER_DEV) warn(`[Zombie] Zombie ${i} has no element!`);
         continue;
+      }
+      
+      // Viewport culling: hide off-screen zombies for performance
+      if (cullingEnabled) {
+        const inViewport = (
+          x + ZOMBIE_SIZE >= worldX - cullMargin &&
+          x - ZOMBIE_SIZE <= worldX + viewW + cullMargin &&
+          y + ZOMBIE_SIZE >= worldY - cullMargin &&
+          y - ZOMBIE_SIZE <= worldY + viewH + cullMargin
+        );
+        
+        if (!inViewport) {
+          el.style.display = 'none'; // Hide off-screen zombies
+          culled++;
+          continue;
+        }
       }
       
       // Position in WORLD coordinates (parent #entities has transform for camera)
@@ -409,6 +693,12 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
       el.style.left = `${x - ZOMBIE_SIZE/2}px`;
       el.style.top = `${y - ZOMBIE_SIZE/2}px`;
       el.style.display = 'block'; // Ensure visible
+      rendered++;
+    }
+    
+    // Debug: Log culling stats occasionally
+    if (LOGGER_DEV && cullingEnabled && Math.random() < 0.01) {
+      console.log(`[Zombie] Render culling: ${rendered} rendered, ${culled} culled (${((culled/(rendered+culled))*100).toFixed(0)}% saved)`);
     }
   }
   
@@ -419,6 +709,11 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
   function removeZombie(eid) {
     const idx = zombies.findIndex(z => z.eid === eid);
     if (idx === -1) return;
+    
+    if (LOGGER_DEV) {
+      console.log(`[Zombie] REMOVING zombie eid=${eid} at position (${PositionX.get(eid)?.toFixed(0)}, ${PositionY.get(eid)?.toFixed(0)})`);
+      console.trace('[Zombie] Remove zombie stack trace');
+    }
     
     // Clean up ECS components
     Has.Position.delete(eid);
@@ -454,8 +749,12 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     
     // Remove from array
     zombies.splice(idx, 1);
+
+    if (typeof removeCollider === 'function') {
+      removeCollider(eid);
+    }
     
-    console.log(`[Zombie] Removed zombie eid=${eid}. Remaining: ${zombies.length}`);
+    // debug(`[Zombie] Removed zombie eid=${eid}. Remaining: ${zombies.length}`);
   }
   
   /**
@@ -471,8 +770,15 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     const zombie = zombies.find(z => z.eid === eid);
     if (!zombie || !zombie.el) return;
     
+    const healthBar = zombie.el.querySelector('.zombie-healthbar');
     const healthBarFill = zombie.el.querySelector('.zombie-healthbar-fill');
-    if (healthBarFill) {
+    
+    if (healthBar && healthBarFill) {
+      // Show health bar when damage is taken
+      if (health < maxHealth) {
+        healthBar.style.display = 'block';
+      }
+      
       const healthPct = (health / maxHealth) * 100;
       healthBarFill.style.width = `${healthPct}%`;
     }
@@ -493,9 +799,27 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     for (let i = zombies.length - 1; i >= 0; i--) {
       removeZombie(zombies[i].eid);
     }
-    console.log(`[Zombie] Cleared ${count} zombies`);
+    debug(`[Zombie] Cleared ${count} zombies`);
   }
   
+  /**
+   * Kill all player-targeting zombies (called when player dies)
+   */
+  function killPlayerTargetingZombies() {
+    let killed = 0;
+    for (let i = zombies.length - 1; i >= 0; i--) {
+      const zombie = zombies[i];
+      const zombieClass = ZombieClass.get(zombie.eid);
+      if (zombieClass === 'player') {
+        removeZombie(zombie.eid);
+        killed++;
+      }
+    }
+    if (LOGGER_DEV && killed > 0) {
+      console.log(`[Zombie] Killed ${killed} player-targeting zombies`);
+    }
+  }
+
   return {
     spawnZombie,
     updateZombies,
@@ -504,5 +828,6 @@ export function initZombieSystem({ entitiesEl, tileSize }) {
     updateZombieHealthBar,
     getZombies,
     clearAllZombies,
+    killPlayerTargetingZombies,
   };
 }

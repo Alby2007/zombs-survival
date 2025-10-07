@@ -6,8 +6,7 @@ export function setWallElAsset(el, url) {
   el.style.backgroundImage = `url('${url}')`;
   el.style.backgroundRepeat = 'no-repeat';
   el.style.backgroundPosition = 'center center';
-  // Fit art inside the square tile without cropping; preserve aspect
-  el.style.backgroundSize = 'contain';
+  el.style.backgroundSize = '100% 100%';
 }
 
 // Generic entity asset setter (full fill, centered)
@@ -57,7 +56,11 @@ export function composeGoldmine(el) {
   const head = document.createElement('div');
   head.className = 'sprite-head spin';
   head.style.position = 'absolute';
-  head.style.left = '3%'; head.style.top = '3%'; head.style.right = '3%'; head.style.bottom = '3%';
+  head.style.left = '50%';
+  head.style.top = '50%';
+  head.style.width = '98%';
+  head.style.height = '98%';
+  head.style.transform = 'translate(-50%, -50%)';
   head.style.backgroundImage = `url('${BUILD_GOLDMINE_HEAD_ASSET}')`;
   head.style.backgroundRepeat = 'no-repeat';
   head.style.backgroundPosition = 'center';
@@ -85,6 +88,7 @@ export function composeMage(el) {
   headWrap.style.position = 'absolute';
   headWrap.style.left = '50%';
   headWrap.style.top = '50%';
+  headWrap.style.zIndex = '15';
   headWrap.style.transform = 'translate(-50%, -50%)';
   headWrap.style.width = '42%';
   headWrap.style.height = '42%';
@@ -108,6 +112,8 @@ export function composeMage(el) {
 
 export function composeBomb(el) {
   if (!el) return;
+  
+  // Base layer (stationary)
   const base = document.createElement('div');
   base.className = 'sprite-base';
   base.style.position = 'absolute';
@@ -116,14 +122,22 @@ export function composeBomb(el) {
   base.style.backgroundRepeat = 'no-repeat';
   base.style.backgroundPosition = 'center';
   base.style.backgroundSize = 'cover';
+  
+  // Head wrapper (rotates to track zombies)
   const headWrap = document.createElement('div');
   headWrap.className = 'head-wrap bomb-head-wrap';
   headWrap.style.position = 'absolute';
   headWrap.style.left = '50%';
   headWrap.style.top = '50%';
+  headWrap.style.zIndex = '15';
+  headWrap.style.width = '45%';
+  headWrap.style.height = '45%';
+  headWrap.style.transformOrigin = 'center center';
   headWrap.style.transform = 'translate(-50%, -50%)';
-  headWrap.style.width = '30%';
-  headWrap.style.height = '30%';
+  headWrap.style.willChange = 'transform';
+  headWrap.style.pointerEvents = 'none';
+  
+  // Head sprite (bomb head SVG)
   const head = document.createElement('div');
   head.className = 'sprite-head';
   head.style.position = 'absolute';
@@ -132,6 +146,7 @@ export function composeBomb(el) {
   head.style.backgroundRepeat = 'no-repeat';
   head.style.backgroundPosition = 'center';
   head.style.backgroundSize = 'contain';
+  
   headWrap.appendChild(head);
   el.appendChild(base);
   el.appendChild(headWrap);
@@ -139,6 +154,8 @@ export function composeBomb(el) {
 
 export function composeArrow(el) {
   if (!el) return;
+  
+  // Base layer (stationary)
   const base = document.createElement('div');
   base.className = 'sprite-base';
   base.style.position = 'absolute';
@@ -147,14 +164,22 @@ export function composeArrow(el) {
   base.style.backgroundRepeat = 'no-repeat';
   base.style.backgroundPosition = 'center';
   base.style.backgroundSize = 'cover';
+  
+  // Head wrapper (rotates to track zombies) - increased size
   const headWrap = document.createElement('div');
   headWrap.className = 'head-wrap arrow-head-wrap';
   headWrap.style.position = 'absolute';
   headWrap.style.left = '50%';
   headWrap.style.top = '50%';
+  headWrap.style.width = '125%'; // Increased from 100% to 125%
+  headWrap.style.height = '125%'; // Increased from 100% to 125%
+  headWrap.style.transformOrigin = 'center center';
   headWrap.style.transform = 'translate(-50%, -50%)';
-  headWrap.style.width = '120%';
-  headWrap.style.height = '120%';
+  headWrap.style.willChange = 'transform';
+  headWrap.style.pointerEvents = 'none';
+  headWrap.style.zIndex = '15'; // Above buildings to prevent underlapping
+  
+  // Head sprite (arrow head SVG)
   const head = document.createElement('div');
   head.className = 'sprite-head';
   head.style.position = 'absolute';
@@ -163,6 +188,7 @@ export function composeArrow(el) {
   head.style.backgroundRepeat = 'no-repeat';
   head.style.backgroundPosition = 'center';
   head.style.backgroundSize = 'contain';
+  
   headWrap.appendChild(head);
   el.appendChild(base);
   el.appendChild(headWrap);
@@ -170,6 +196,8 @@ export function composeArrow(el) {
 
 export function composeCannon(el) {
   if (!el) return;
+  
+  // Base layer (stationary)
   const base = document.createElement('div');
   base.className = 'sprite-base';
   base.style.position = 'absolute';
@@ -178,14 +206,22 @@ export function composeCannon(el) {
   base.style.backgroundRepeat = 'no-repeat';
   base.style.backgroundPosition = 'center';
   base.style.backgroundSize = 'cover';
+  
+  // Head wrapper (rotates to track zombies) - slightly larger for cannon
   const headWrap = document.createElement('div');
   headWrap.className = 'head-wrap cannon-head-wrap';
   headWrap.style.position = 'absolute';
   headWrap.style.left = '50%';
   headWrap.style.top = '50%';
+  headWrap.style.zIndex = '15';
+  headWrap.style.width = '125%'; // Increased from 115% to make cannon head bigger
+  headWrap.style.height = '125%'; // Increased from 115%
+  headWrap.style.transformOrigin = 'center center';
   headWrap.style.transform = 'translate(-50%, -50%)';
-  headWrap.style.width = '120%';
-  headWrap.style.height = '120%';
+  headWrap.style.willChange = 'transform';
+  headWrap.style.pointerEvents = 'none';
+  
+  // Head sprite (cannon head SVG)
   const head = document.createElement('div');
   head.className = 'sprite-head';
   head.style.position = 'absolute';
@@ -194,6 +230,7 @@ export function composeCannon(el) {
   head.style.backgroundRepeat = 'no-repeat';
   head.style.backgroundPosition = 'center';
   head.style.backgroundSize = 'contain';
+  
   headWrap.appendChild(head);
   el.appendChild(base);
   el.appendChild(headWrap);
@@ -203,17 +240,27 @@ export function composeMelee(el) {
   if (!el) return;
   const base = document.createElement('div');
   base.className = 'sprite-base';
+  base.style.position = 'absolute';
+  base.style.inset = '0';
   base.style.backgroundImage = `url('${BUILD_MELEETOWER_BASE_ASSET}')`;
+  base.style.backgroundRepeat = 'no-repeat';
+  base.style.backgroundPosition = 'center';
+  base.style.backgroundSize = 'cover';
   const middleWrap = document.createElement('div');
   middleWrap.className = 'head-wrap melee-middle-wrap';
-  middleWrap.style.left = '70%';
+  middleWrap.style.position = 'absolute';
+  middleWrap.style.left = '50%';
   middleWrap.style.top = '50%';
+  middleWrap.style.transform = 'translate(-50%, -50%)';
+  middleWrap.style.transformOrigin = 'center center';
+  middleWrap.style.zIndex = '15';
   middleWrap.style.width = '85%';
   middleWrap.style.height = '85%';
   const middle = document.createElement('div');
   middle.className = 'melee-middle';
   middle.style.position = 'absolute';
-  middle.style.left = '0'; middle.style.top = '0';
+  middle.style.left = '23%'; // Offset to the right from center
+  middle.style.top = '0';
   middle.style.width = '100%'; middle.style.height = '100%';
   middle.style.pointerEvents = 'none';
   middle.style.backgroundImage = `url('${BUILD_MELEETOWER_MIDDLE_ASSET}')`;
@@ -223,11 +270,23 @@ export function composeMelee(el) {
   middleWrap.appendChild(middle);
   const headWrap = document.createElement('div');
   headWrap.className = 'head-wrap melee-head-wrap';
+  headWrap.style.position = 'absolute';
+  headWrap.style.left = '50%';
+  headWrap.style.top = '50%';
+  headWrap.style.transform = 'translate(-50%, -50%)';
+  headWrap.style.transformOrigin = 'center center';
   headWrap.style.width = '80%';
   headWrap.style.height = '80%';
+  headWrap.style.zIndex = '20';
+  headWrap.style.pointerEvents = 'none';
   const head = document.createElement('div');
   head.className = 'sprite-head';
+  head.style.position = 'absolute';
+  head.style.inset = '0';
   head.style.backgroundImage = `url('${BUILD_MELEETOWER_HEAD_ASSET}')`;
+  head.style.backgroundRepeat = 'no-repeat';
+  head.style.backgroundPosition = 'center';
+  head.style.backgroundSize = 'contain';
   headWrap.appendChild(head);
   el.appendChild(base);
   el.appendChild(middleWrap);

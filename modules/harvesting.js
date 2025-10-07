@@ -1,6 +1,6 @@
 // Resource harvesting system with pickaxe swing mechanics
 // Based on Perfect example/obeslete/zombs-survival-main/game.js
-import { guard } from './logger.js';
+import { guard } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, HarvestableHits, HarvestableYieldKind, HarvestableYieldPerHit, SpriteEl } from './ecs.js';
 import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
 
@@ -34,8 +34,14 @@ export function initHarvesting(ctx = {}) {
   const HARVEST_REACH_TILES = 2.0;
   const HARVEST_ANGLE_ALLOW_DEG = 115;
   const HARVEST_HITS_PER_NODE = 5;
-  // Pickaxe tier yields: tier 1 = 2, tier 2 = 4, tier 3 = 6, etc.
-  const TIER_YIELD_MAP = { 1: 2, 2: 4, 3: 6, 4: 8, 5: 10 };
+  // Base yield for tier 1
+  const BASE_RESOURCES_PER_HIT = 2;
+  
+  // Tier scaling: each tier doubles resources from T1
+  function getResourceYield(tier) {
+    // T1 = 2, T2 = 4, T3 = 8, T4 = 16, etc. (exponential scaling)
+    return BASE_RESOURCES_PER_HIT * Math.pow(2, tier - 1);
+  }
 
   function startSwing(facingDeg) {
     isSwinging = true;
@@ -164,7 +170,7 @@ export function initHarvesting(ctx = {}) {
     // Grant resources based on pickaxe tier
     const yieldKind = HarvestableYieldKind.get(bestEid) || (TypeKind.get(bestEid) === 'tree' ? 'wood' : 'stone');
     const tier = getPickaxeTier();
-    const tierYield = TIER_YIELD_MAP[tier] || 2; // default to tier 1
+    const tierYield = getResourceYield(tier);
     const yieldPerHit = HarvestableYieldPerHit.has(bestEid) 
       ? HarvestableYieldPerHit.get(bestEid) 
       : tierYield;
@@ -245,10 +251,19 @@ export function initHarvesting(ctx = {}) {
     lmbHeld = false;
   }
 
+  function stopSwing() {
+    isSwinging = false;
+    swingPhase = 'idle';
+    swingProgress = 0;
+    lmbHeld = false;
+  }
+
   return {
     updateSwing,
     getSwingState,
     onMouseDown,
     onMouseUp,
+    startSwing,  // Export for bomb throwing
+    stopSwing,   // Export to stop swing manually
   };
 }

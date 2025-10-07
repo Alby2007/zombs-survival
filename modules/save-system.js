@@ -1,6 +1,6 @@
 // Save/Load system for game state persistence
 // Based on Perfect example save system with OOB buffer validation
-import { guard } from './logger.js';
+import { guard, debug, warn, error } from './logger-enhanced.js';
 
 export function initSaveSystem(ctx = {}) {
   const {
@@ -14,12 +14,81 @@ export function initSaveSystem(ctx = {}) {
 
   function _saveKey(name) { return `${SAVE_KEY_PREFIX}${name}`; }
 
+  let warnedAboutFallback = false;
+  const fallbackStorage = new Map();
+
+  function getStorage() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const testKey = `${SAVE_KEY_PREFIX}__test__`;
+        window.localStorage.setItem(testKey, '1');
+        window.localStorage.removeItem(testKey);
+        return window.localStorage;
+      }
+    } catch (e) {
+      warn('[Save] Local storage unavailable, falling back to in-memory saves.', e.message || e);
+    }
+    if (!warnedAboutFallback) {
+      warn('[Save] Using in-memory storage fallback (saves will not persist across reloads).');
+      warnedAboutFallback = true;
+    }
+    return null;
+  }
+
+  function storageGet(key) {
+    const storage = getStorage();
+    if (storage) {
+      try { return storage.getItem(key); }
+      catch (e) { warn('[Save] Failed to read from localStorage:', e.message || e); }
+    }
+    return fallbackStorage.has(key) ? fallbackStorage.get(key) : null;
+  }
+
+  function storageSet(key, value) {
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.setItem(key, value);
+        return true;
+      } catch (e) {
+        warn('[Save] Failed to write to localStorage:', e.message || e);
+      }
+    }
+    fallbackStorage.set(key, value);
+    return false;
+  }
+
+  function storageRemove(key) {
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.removeItem(key);
+        return true;
+      } catch (e) {
+        warn('[Save] Failed to remove key from localStorage:', e.message || e);
+      }
+    }
+    fallbackStorage.delete(key);
+    return false;
+  }
+
   function loadSaveList() {
-    try { return JSON.parse(localStorage.getItem(SAVE_LIST_KEY) || '[]'); } catch { return []; }
+    const raw = storageGet(SAVE_LIST_KEY);
+    if (!raw) return [];
+    try { return JSON.parse(raw) || []; }
+    catch (e) {
+      warn('[Save] Failed to parse save list, resetting.', e.message || e);
+      storageRemove(SAVE_LIST_KEY);
+      return [];
+    }
   }
 
   function persistSaveList(list) {
-    try { localStorage.setItem(SAVE_LIST_KEY, JSON.stringify(Array.from(new Set(list)))); } catch (e) { /* ignore */ }
+    try {
+      storageSet(SAVE_LIST_KEY, JSON.stringify(Array.from(new Set(list))));
+    } catch (e) {
+      warn('[Save] Persist save list failed:', e.message || e);
+    }
   }
 
   function populateSaveSelect(selectElement) {
@@ -67,7 +136,7 @@ export function initSaveSystem(ctx = {}) {
     // Validate save name
     const validation = validateSaveName(name);
     if (!validation.valid) {
-      console.warn('[Save] Invalid name:', validation.error);
+      warn('[Save] Invalid name:', validation.error);
       return false;
     }
 
@@ -76,23 +145,27 @@ export function initSaveSystem(ctx = {}) {
     
     try {
       const jsonData = JSON.stringify(data);
+      if (!jsonData) {
+        warn('[Save] Empty save payload, aborting.');
+        return false;
+      }
       // Check localStorage quota (rough estimate)
       if (jsonData.length > 5000000) { // ~5MB limit
-        console.warn('[Save] Save data too large, may exceed localStorage quota');
+        warn('[Save] Save data too large, may exceed storage quota');
       }
       
-      localStorage.setItem(key, jsonData);
+      storageSet(key, jsonData);
       const list = loadSaveList();
       if (!list.includes(name)) {
         list.push(name);
         persistSaveList(list);
       }
-      console.log(`[Save] Saved game: ${name} (${(jsonData.length / 1024).toFixed(1)} KB)`);
+      debug(`[Save] Saved game: ${name} (${(jsonData.length / 1024).toFixed(1)} KB)`);
       return true;
     } catch (e) {
-      console.warn('[Save] Failed:', e.message || e);
+      warn('[Save] Failed:', e.message || e);
       if (e.name === 'QuotaExceededError') {
-        console.error('[Save] localStorage quota exceeded! Clear old saves or reduce game state size.');
+        error('[Save] localStorage quota exceeded! Clear old saves or reduce game state size.');
       }
       return false;
     }
@@ -106,14 +179,14 @@ export function initSaveSystem(ctx = {}) {
   function loadGame(name) {
     const validation = validateSaveName(name);
     if (!validation.valid) {
-      console.warn('[Load] Invalid name:', validation.error);
+      warn('[Load] Invalid name:', validation.error);
       return null;
     }
     
     try {
-      const raw = localStorage.getItem(_saveKey(name));
+      const raw = storageGet(_saveKey(name));
       if (!raw) {
-        console.warn('[Load] Save not found:', name);
+        warn('[Load] Save not found:', name);
         return null;
       }
       
@@ -121,17 +194,17 @@ export function initSaveSystem(ctx = {}) {
       
       // Basic sanity check on loaded data
       if (!snap || typeof snap !== 'object') {
-        console.error('[Load] Corrupted save data');
+        error('[Load] Corrupted save data');
         return null;
       }
       
       applyGameState(snap);
-      console.log(`[Load] Loaded game: ${name} (version: ${snap.version || 1})`);
+      debug(`[Load] Loaded game: ${name} (version: ${snap.version || 1})`);
       return snap;
     } catch (e) {
-      console.warn('[Load] Failed:', e.message || e);
+      warn('[Load] Failed:', e.message || e);
       if (e instanceof SyntaxError) {
-        console.error('[Load] Save file corrupted (invalid JSON)');
+        error('[Load] Save file corrupted (invalid JSON)');
       }
       return null;
     }
@@ -140,17 +213,17 @@ export function initSaveSystem(ctx = {}) {
   function deleteSave(name) {
     if (!name || typeof name !== 'string') return false;
     try {
-      localStorage.removeItem(_saveKey(name));
+      storageRemove(_saveKey(name));
       const list = loadSaveList();
       const idx = list.indexOf(name);
       if (idx >= 0) {
         list.splice(idx, 1);
         persistSaveList(list);
       }
-      console.log(`[Save] Deleted: ${name}`);
+      debug(`[Save] Deleted: ${name}`);
       return true;
     } catch (e) {
-      console.warn('[Save] Delete failed:', e);
+      warn('[Save] Delete failed:', e);
       return false;
     }
   }
@@ -164,14 +237,14 @@ export function initSaveSystem(ctx = {}) {
         guard(() => saveGame(name), 'save:autosave');
       }
     }, intervalMs);
-    console.log(`[Save] Autosave started (${intervalMs / 1000}s interval)`);
+    debug(`[Save] Autosave started (${intervalMs / 1000}s interval)`);
   }
 
   function stopAutosave() {
     if (autosaveTimer) {
       clearInterval(autosaveTimer);
       autosaveTimer = null;
-      console.log('[Save] Autosave stopped');
+      debug('[Save] Autosave stopped');
     }
   }
 

@@ -5,50 +5,47 @@ import { testZombieSystem, testZombieStats, testZombieDamageProgression } from '
 
 console.log('🧪 Running Zombs Campaign Test Suite...\n');
 
-// Run tests that work independently
-try {
-  testZombieDamageProgression(); // Pure logic test - no dependencies
+let failures = 0;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    console.log(`✅ ${name}`);
+  } catch (error) {
+    failures += 1;
+    const reason = error instanceof Error ? error.message : error;
+    console.error(`❌ ${name} failed:`, reason);
+  }
   console.log('');
-} catch (error) {
-  console.error('❌ Zombie Damage Progression test failed:', error.message);
 }
 
-// Run ECS tests (these should work with the object pool)
-try {
-  testECSBasics();
-  testECSComponentSets();
-  console.log('');
-} catch (error) {
-  console.error('❌ ECS tests failed:', error.message);
-}
+await runTest('Zombie Damage Progression', () => testZombieDamageProgression());
+await runTest('Zombie System Initialization', () => testZombieSystem());
+await runTest('Zombie System API Surface', () => testZombieStats());
 
-// Run existing tests that work
-try {
-  console.log('🧪 Running existing tests...');
-  // Import and run existing tests dynamically
+await runTest('ECS Basics', () => testECSBasics());
+await runTest('ECS Component Sets', () => testECSComponentSets());
+
+await runTest('Combat System', () => testCombatSystem());
+await runTest('Combat Constants', () => testCombatConstants());
+
+await runTest('Grid Size Rules', async () => {
   const gridModule = await import('./tests/grid-sizes.test.mjs');
-  if (gridModule.testGridSizes) {
+  if (typeof gridModule.testGridSizes === 'function') {
     gridModule.testGridSizes();
-    console.log('✅ Grid sizes tests passed!');
   }
-  console.log('');
-} catch (error) {
-  console.error('❌ Grid sizes test failed:', error.message);
-}
+});
 
-try {
+await runTest('Timebar Cycle States', async () => {
   const timebarModule = await import('./tests/timebar.test.mjs');
-  if (timebarModule.testTimebar) {
+  if (typeof timebarModule.testTimebar === 'function') {
     timebarModule.testTimebar();
-    console.log('✅ Timebar tests passed!');
   }
-  console.log('');
-} catch (error) {
-  console.error('❌ Timebar test failed:', error.message);
+});
+
+if (failures > 0) {
+  console.error(`❌ Test suite completed with ${failures} failure(s).`);
+  process.exitCode = 1;
+} else {
+  console.log('🎮 Test suite completed successfully!');
 }
-
-// Note: Combat system tests require more complex mocking and may not run in test environment
-console.log('ℹ️ Combat system tests require game runtime - run in browser for full testing');
-console.log('ℹ️ Zombie system tests require ECS integration - run in browser for full testing');
-
-console.log('🎮 Test suite completed!');

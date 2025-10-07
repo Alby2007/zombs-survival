@@ -324,6 +324,58 @@ body.landing-active #landing-screen { display: block !important; }
     text-shadow: 0 1px 2px rgba(0,0,0,0.55);
 }
 
+/* Resource change animations */
+@keyframes resource-flash-gain {
+    0% { background-color: rgba(76, 175, 80, 0); }
+    50% { background-color: rgba(76, 175, 80, 0.3); }
+    100% { background-color: rgba(76, 175, 80, 0); }
+}
+
+@keyframes resource-flash-loss {
+    0% { background-color: rgba(244, 67, 54, 0); }
+    50% { background-color: rgba(244, 67, 54, 0.3); }
+    100% { background-color: rgba(244, 67, 54, 0); }
+}
+
+.res-cell.flash-gain {
+    animation: resource-flash-gain 0.5s ease-out;
+}
+
+.res-cell.flash-loss {
+    animation: resource-flash-loss 0.5s ease-out;
+}
+
+/* Floating resource notification */
+.resource-notification {
+    position: absolute;
+    font-size: 14px;
+    font-weight: bold;
+    font-family: monospace;
+    pointer-events: none;
+    z-index: 100;
+    animation: resource-float 1.5s ease-out forwards;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+}
+
+.resource-notification.gain {
+    color: #4CAF50;
+}
+
+.resource-notification.loss {
+    color: #f44336;
+}
+
+@keyframes resource-float {
+    0% {
+        opacity: 1;
+        transform: translateY(0) translateX(-50%);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(-30px) translateX(-50%);
+    }
+}
+
 /* Health bar (bottom-right, width = 3 tiles) */
 #healthbar {
     position: absolute;
@@ -356,10 +408,11 @@ body.landing-active #landing-screen { display: block !important; }
     left: 50%;
     transform: translateX(-50%);
     width: 50px;
-    height: 4px;
+    height: 8px; /* Doubled from 4px */
     background: rgba(0, 0, 0, 0.3);
     border-radius: 2px;
     pointer-events: none;
+    z-index: -1; /* Below hands sprite */
 }
 
 #player-healthbar-fill {
@@ -482,6 +535,21 @@ body.landing-active #landing-screen { display: block !important; }
     margin: 0 0 6px 0;
     font: 12px/1.2 monospace; /* grey block text */
     color: rgba(255,255,255,0.7);
+}
+.build-tooltip .tip-counter {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    font: 700 11px/1 system-ui, sans-serif;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 3px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.3px;
+}
+.build-tooltip .tip-counter.at-limit {
+    color: #ff5a5a;
+    background: rgba(139, 0, 0, 0.7);
 }
 .build-tooltip .tip-body {
     margin: 0; /* non-block body text (normal weight) */
@@ -610,6 +678,9 @@ body, html {
     border-radius: 5.5px; /* requested rounding */
     backdrop-filter: none; /* ensure consistent look over map */
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 
 /* Selected slot highlight */
@@ -634,6 +705,9 @@ body, html {
 
 #inventory .inv-slot[draggable="true"] {
     cursor: grab;
+    -webkit-user-drag: element;
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 /* Night overlay inside the timebar (moon + stars) */
@@ -682,24 +756,36 @@ body, html {
   100% { filter: brightness(1.15); }
 }
 
-/* Gold mine head spin (matches perfect example behavior) */
+/* Gold mine head spin (tier-based speed: tier/2 degrees per frame at 60fps) */
+/* Must include translate to maintain centering while rotating */
 @keyframes spin360 {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
+/* Base animation for tier 1 (0.5 deg/frame = 30 deg/sec = 12s per rotation) */
 .entity.build.goldmine .sprite-head.spin {
-    animation: spin360 4s linear infinite; /* adjust duration to taste */
-    transform-origin: 50% 50%;
+    animation: spin360 12s linear infinite;
+    transform-origin: center center;
 }
 
-/* Make Gold Mine head slightly larger by reducing inset */
-.entity.build.goldmine .sprite-head {
-    left: 1% !important;
-    top: 1% !important;
-    right: 1% !important;
-    bottom: 1% !important;
+/* Tier-specific speeds (tier/2 degrees per frame at 60fps) */
+.entity.build.goldmine[data-tier="2"] .sprite-head.spin { animation-duration: 6s; }   /* 1.0 deg/frame */
+.entity.build.goldmine[data-tier="3"] .sprite-head.spin { animation-duration: 4s; }   /* 1.5 deg/frame */
+.entity.build.goldmine[data-tier="4"] .sprite-head.spin { animation-duration: 3s; }   /* 2.0 deg/frame */
+.entity.build.goldmine[data-tier="5"] .sprite-head.spin { animation-duration: 2.4s; } /* 2.5 deg/frame */
+.entity.build.goldmine[data-tier="6"] .sprite-head.spin { animation-duration: 2s; }   /* 3.0 deg/frame */
+.entity.build.goldmine[data-tier="7"] .sprite-head.spin { animation-duration: 1.71s; }/* 3.5 deg/frame */
+.entity.build.goldmine[data-tier="8"] .sprite-head.spin { animation-duration: 1.5s; } /* 4.0 deg/frame */
+.entity.build.goldmine[data-tier="9"] .sprite-head.spin { animation-duration: 1.33s; }/* 4.5 deg/frame */
+
+.tower-aim-head {
+    transform-origin: center;
+    transform: translate(-50%, -50%) rotate(var(--tower-rotation, 0deg));
+    transform-box: fill-box;
 }
+
+/* Gold mine head is now centered using transform in JS - no positioning overrides needed */
 
 #crosshair-bounds {
     position: absolute;
@@ -884,6 +970,19 @@ div.tile.oob { display: block !important; }
     top: 0;
     transform: translate(-50%, -50%);
     box-shadow: 0 0 6px rgba(255, 212, 0, 0.9);
+}
+
+#minimap-stash {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: #9d4edd; /* purple for stash */
+    border-radius: 50%; /* circle */
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 6px rgba(157, 78, 221, 0.9);
+    z-index: 1; /* Above player dot */
 }
 
 /* Time bar (above minimap, width = 3 tiles) */
@@ -1095,4 +1194,24 @@ div.tile.oob { display: block !important; }
 .settings-button:active {
   transform: translateY(0);
   background: rgba(255, 255, 255, 0.15);
+}
+
+/* Tower fire pulse animation for mage and bomb towers */
+@keyframes towerFirePulse {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.15);
+    filter: brightness(1.3);
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.tower-fire-pulse {
+  animation: towerFirePulse 0.3s ease-out;
 }

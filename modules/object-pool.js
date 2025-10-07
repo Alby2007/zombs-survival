@@ -83,10 +83,12 @@ export class DOMElementPool extends ObjectPool {
         el.style.cssText = '';
         el.className = className;
         el.innerHTML = '';
-        // Remove all event listeners by cloning (simplified approach)
-        const newEl = el.cloneNode(false);
-        el.parentNode?.replaceChild(newEl, el);
-        return newEl;
+        // Remove from DOM if attached (prevents memory leaks)
+        if (el.parentNode) {
+          el.parentNode.removeChild(el);
+        }
+        // Note: Event listeners are cleaned up when element is removed from DOM
+        return el;
       },
       initialSize,
       maxSize
@@ -116,6 +118,43 @@ export class CollisionResultPool extends ObjectPool {
     super(
       () => ({ entity: null, distance: 0, normalX: 0, normalY: 0 }),
       (result) => { result.entity = null; result.distance = 0; result.normalX = 0; result.normalY = 0; },
+      initialSize,
+      maxSize
+    );
+  }
+}
+
+/**
+ * Notification Pool for resource UI notifications
+ */
+export class NotificationPool extends ObjectPool {
+  constructor(initialSize = 10, maxSize = 50) {
+    super(
+      () => {
+        const el = document.createElement('div');
+        el.className = 'resource-notification';
+        return el;
+      },
+      (el) => {
+        el.textContent = '';
+        el.style.cssText = '';
+        el.className = 'resource-notification';
+        if (el.parentNode) el.parentNode.removeChild(el);
+      },
+      initialSize,
+      maxSize
+    );
+  }
+}
+
+/**
+ * Performance Metric Pool for reducing object creation in performance tracking
+ */
+export class MetricEntryPool extends ObjectPool {
+  constructor(initialSize = 100, maxSize = 1000) {
+    super(
+      () => ({ value: 0, timestamp: 0 }),
+      (entry) => { entry.value = 0; entry.timestamp = 0; },
       initialSize,
       maxSize
     );

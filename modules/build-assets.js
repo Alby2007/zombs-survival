@@ -12,9 +12,10 @@ export const STASH_SPRITE_SCALE = 1.0; // natural proportions, no over-zoom
 export const BUILD_GOLDMINE_BASE_ASSET = 'assets/entity/Gold mine/Base/Tier 1/gold-mine-t1-base.svg';
 export const BUILD_GOLDMINE_HEAD_ASSET = 'assets/entity/Gold mine/Head/Tier 1/gold-mine-t1-head.svg';
 
-// Mage Tower assets (base + head)
+// Mage Tower assets (base + head + projectile)
 export const BUILD_MAGETOWER_BASE_ASSET = 'assets/entity/mage tower/Base/Tier 1/mage-tower-t1-base.svg';
 export const BUILD_MAGETOWER_HEAD_ASSET = 'assets/entity/mage tower/Head/Tier 1/mage-tower-t1-head.svg';
+export const BUILD_MAGETOWER_PROJECTILE_ASSET = 'assets/entity/mage tower/Projectile/mage-tower-projectile.svg';
 
 // Bomb Tower assets (base + head + projectile)
 export const BUILD_BOMBTOWER_BASE_ASSET = 'assets/entity/bomb tower/Base/Tier 1/bomb-tower-t1-base.svg';
@@ -38,8 +39,8 @@ export const BUILD_CANNONTOWER_PROJECTILE_ASSET = 'assets/entity/cannon/Projecti
 
 // Wall assets and sizing
 export const BUILD_WALL_ASSET = 'assets/ui/inventory/entities-wall.svg';
-export const BUILD_WALL_BASE_ASSET_PRIMARY = 'assets/entity/wall/wall-t1-base.svg';
-export const BUILD_WALL_BASE_ASSET_FALLBACK = 'assets/entity/wall/wall-t1-base.svg';
+export const BUILD_WALL_BASE_ASSET_PRIMARY = 'assets/entity/wall/Base/wall-t1-base.svg';
+export const BUILD_WALL_BASE_ASSET_FALLBACK = 'assets/entity/wall/Base/wall-t1-base.svg';
 export const BUILD_WALL_FALLBACK_ASSET = BUILD_WALL_ASSET;
 export const WALL_TILES_W = 1;
 export const WALL_TILES_H = 1;
@@ -52,18 +53,25 @@ export const BUILD_2X2_ASSET_SCALE = 2.6;
 // Keep a secondary constant for compatibility; use the same value
 export const BUILD_2X2_ASSET_SCALE_STASH_GM = BUILD_2X2_ASSET_SCALE;
 
-// Costs
-export const GOLDMINE_WOOD_COST = 5;
-export const GOLDMINE_STONE_COST = 5;
-export const MAGE_WOOD_COST = 15;
-export const MAGE_STONE_COST = 15;
+// Costs (doubled base costs except wall)
+export const GOLDMINE_WOOD_COST = 10;
+export const GOLDMINE_STONE_COST = 10;
+export const MAGE_WOOD_COST = 30;
+export const MAGE_STONE_COST = 30;
 
 // Centralized build costs map (extend as needed)
 export const BUILD_COSTS = {
-  wall: { wood: WALL_WOOD_COST },
+  wall: { wood: WALL_WOOD_COST }, // Not doubled
   goldmine: { wood: GOLDMINE_WOOD_COST, stone: GOLDMINE_STONE_COST },
-  mage: { wood: MAGE_WOOD_COST, stone: MAGE_STONE_COST },
-  // Other kinds default to free placement for now
+  mage: { wood: 15, stone: 15 },
+  arrow: { wood: 10, stone: 10 },
+  cannon: { wood: 15, stone: 15 },
+  melee: { wood: 10, stone: 10 },
+  bomb: { wood: 10, stone: 10 },
+  harvester: { wood: 20, stone: 20 },
+  door: { wood: 10, stone: 10 },
+  slowtrap: { wood: 5, stone: 5 },
+  crafting: { wood: 20, stone: 10 },
 };
 
 // Generic build base assets map (prefer EXAMPLE CODE/use me when available)

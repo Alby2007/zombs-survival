@@ -1,6 +1,6 @@
 import { WALL_BASE_ASSET_SCALE } from './build-assets.js';
 import { composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee } from './dom-sprites.js';
-import { guardCall, guard } from './logger.js';
+import { guardCall, guard } from './logger-enhanced.js';
 // Build Controller: manages build menu interactions, ghost placement, and placement operations
 // Context-based API: does not import from game.js. You must pass dependencies explicitly.
 
@@ -45,9 +45,29 @@ export function initBuildController(ctx) {
     if (gameMap._bcMapWired) return; // idempotent
     gameMap._bcMapWired = true;
 
+    // Track continuous placement state (only for walls)
+    let isMouseDown = false;
+    let lastPlacedX = null;
+    let lastPlacedY = null;
+    let lastPlaceTime = 0;
+    const WALL_PLACE_DELAY = 100; // 0.1 second delay between wall placements
+
     gameMap.addEventListener('mousemove', (e) => {
       if (!state.active) return;
       guard(() => updateFromMouse(e), 'bc:updateFromMouse');
+      
+      // Continuous placement: only walls support hold-LMB drag placement
+      if (isMouseDown && state.active && state.valid && state.kind === 'wall') {
+        // Only place if we moved to a new grid position AND enough time has passed
+        const now = performance.now();
+        if ((state.snapX !== lastPlacedX || state.snapY !== lastPlacedY) && 
+            (now - lastPlaceTime >= WALL_PLACE_DELAY)) {
+          if (onTryPlace) guardCall({ fn: onTryPlace }, 'fn', state.kind, state.snapX, state.snapY, state.yawDeg || 0);
+          lastPlacedX = state.snapX;
+          lastPlacedY = state.snapY;
+          lastPlaceTime = now;
+        }
+      }
     });
 
     gameMap.addEventListener('mousedown', (e) => {
@@ -56,8 +76,23 @@ export function initBuildController(ctx) {
       if (e.button === 2) { if (onCancel) { guardCall({ fn: onCancel }, 'fn'); } else { cancel(); } e.preventDefault(); return; }
       if (e.button !== 0) return;
       if (!state.active || !state.valid) return;
+      
+      // Start continuous placement
+      isMouseDown = true;
+      lastPlacedX = state.snapX;
+      lastPlacedY = state.snapY;
+      lastPlaceTime = performance.now(); // Record first placement time
+      
       if (onTryPlace) guardCall({ fn: onTryPlace }, 'fn', state.kind, state.snapX, state.snapY, state.yawDeg || 0);
       e.preventDefault();
+    });
+
+    gameMap.addEventListener('mouseup', (e) => {
+      if (e.button === 0) {
+        isMouseDown = false;
+        lastPlacedX = null;
+        lastPlacedY = null;
+      }
     });
 
     gameMap.addEventListener('contextmenu', (e) => {
@@ -73,6 +108,13 @@ export function initBuildController(ctx) {
         if (!(getGameStarted ? getGameStarted() : true)) return;
         if (!state.active) return;
         if (e.button === 2) { if (onCancel) { guardCall({ fn: onCancel }, 'fn'); } else { cancel(); } e.preventDefault(); }
+      });
+      window.addEventListener('mouseup', (e) => {
+        if (e.button === 0) {
+          isMouseDown = false;
+          lastPlacedX = null;
+          lastPlacedY = null;
+        }
       });
       window.addEventListener('contextmenu', (e) => {
         if (!(getGameStarted ? getGameStarted() : true)) return;
@@ -94,6 +136,7 @@ export function initBuildController(ctx) {
     ghostSprite: null,
     ghostGrid: null,
     ghostCells: [],
+    rangeIndicator: null, // Circle showing tower range
   };
 
   function ensureGhost() {
@@ -106,11 +149,65 @@ export function initBuildController(ctx) {
     const grid = document.createElement('div');
     grid.className = 'bc-ghost-grid';
     el.appendChild(grid);
+    
+    // Range indicator circle for towers
+    const rangeCircle = document.createElement('div');
+    rangeCircle.className = 'bc-range-indicator';
+    rangeCircle.style.position = 'absolute';
+    rangeCircle.style.border = '2px dashed rgba(76, 175, 80, 0.5)';
+    rangeCircle.style.borderRadius = '50%';
+    rangeCircle.style.pointerEvents = 'none';
+    rangeCircle.style.display = 'none';
+    rangeCircle.style.transform = 'translate(-50%, -50%)';
+    rangeCircle.style.zIndex = '-1';
+    el.appendChild(rangeCircle);
+    
     if (gameMap) gameMap.appendChild(el);
     state.ghost = el;
     state.ghostSprite = sprite;
     state.ghostGrid = grid;
+    state.rangeIndicator = rangeCircle;
     return el;
+  }
+  
+  function updateRangeIndicator(kind, tilesW, tilesH, tileSize) {
+    if (!state.rangeIndicator) return;
+    
+    // Get range from tier stats (T1)
+    let range;
+    if (kind === 'stash') {
+      range = 400; // 20×20 tile square zone: 20 tiles × 40px = 800px / 2 = 400px radius
+    } else if (getBuildingTierStats) {
+      const tierStats = getBuildingTierStats(kind, 1);
+      range = tierStats?.range || 300;
+    } else {
+      range = 300; // Fallback
+    }
+    if (range) {
+      state.rangeIndicator.style.display = 'block';
+      
+      // Special styling for stash (square instead of circle)
+      if (kind === 'stash') {
+        state.rangeIndicator.style.borderRadius = '8px'; // Square with rounded corners
+        state.rangeIndicator.style.border = '3px solid rgba(255, 215, 0, 0.6)'; // Gold color
+        state.rangeIndicator.style.boxShadow = '0 0 15px rgba(255, 215, 0, 0.5)'; // Glow effect
+      } else {
+        state.rangeIndicator.style.borderRadius = '50%'; // Circle for towers
+        state.rangeIndicator.style.border = '2px dashed rgba(255, 220, 0, 0.8)';
+        state.rangeIndicator.style.boxShadow = 'none';
+      }
+      
+      const diameter = range * 2;
+      state.rangeIndicator.style.width = `${diameter}px`;
+      state.rangeIndicator.style.height = `${diameter}px`;
+      // Center on the building (offset by half the building size)
+      const buildingCenterX = (tilesW * tileSize) / 2;
+      const buildingCenterY = (tilesH * tileSize) / 2;
+      state.rangeIndicator.style.left = `${buildingCenterX}px`;
+      state.rangeIndicator.style.top = `${buildingCenterY}px`;
+    } else {
+      state.rangeIndicator.style.display = 'none';
+    }
   }
 
   function setGhostAsset(url) {
@@ -166,7 +263,7 @@ export function initBuildController(ctx) {
       // Other 2x2: cover is sufficient and preserves aspect
       state.ghostSprite.style.backgroundSize = 'cover';
     } else if (kind === 'wall') {
-      state.ghostSprite.style.backgroundSize = 'contain';
+      state.ghostSprite.style.backgroundSize = '100% 100%';
     } else {
       state.ghostSprite.style.backgroundSize = '100% 100%';
     }
@@ -253,12 +350,21 @@ export function initBuildController(ctx) {
     }
   }
 
+  // Store last mouse screen position for camera movement updates
+  let lastMouseScreenX = 0;
+  let lastMouseScreenY = 0;
+
   function updateFromMouse(e) {
     if (!state.active || !state.kind) return;
     const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
     const rect = gameMap.getBoundingClientRect();
     const mx = (e.clientX || 0) - rect.left;
     const my = (e.clientY || 0) - rect.top;
+    
+    // Store screen coordinates for camera updates
+    lastMouseScreenX = mx;
+    lastMouseScreenY = my;
+    
     const wx = mx + (ctx.worldX || 0);
     const wy = my + (ctx.worldY || 0);
     const sz = getGridSizeForType(state.kind) || { width: 1, height: 1 };
@@ -271,16 +377,26 @@ export function initBuildController(ctx) {
       const adj = guard(() => adjustSnapToNeighbors(state.kind, snapX, snapY, tilesW, tilesH), 'bc:adjustSnap') || { x: snapX, y: snapY };
       snapX = adj.x; snapY = adj.y;
     }
+    // Clamp to world boundaries to prevent negative coordinates near edges
+    const worldW = (ctx.WORLD_COLS || 850) * tileSize;
+    const worldH = (ctx.WORLD_ROWS || 850) * tileSize;
+    snapX = Math.max(0, Math.min(snapX, worldW - footW));
+    snapY = Math.max(0, Math.min(snapY, worldH - footH));
     state.snapX = snapX; state.snapY = snapY;
     ensureGhost();
     rebuildGhostCells(tilesW, tilesH);
     layoutGhostCells(tilesW, tilesH, tileSize);
+    updateRangeIndicator(state.kind, tilesW, tilesH, tileSize); // Show tower range
     state.ghost.style.left = `${snapX - (ctx.worldX || 0)}px`;
     state.ghost.style.top = `${snapY - (ctx.worldY || 0)}px`;
     const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
-    state.valid = !!res.overall;
+    const affordable = ctx.canAfford ? !!ctx.canAfford(state.kind) : true;
+    state.valid = !!res.overall && affordable;
     tintGhost(res.perCell, res.overall);
-    if (state.ghost) { state.ghost.classList.toggle('valid', !!res.overall); state.ghost.classList.toggle('invalid', !res.overall); }
+    if (state.ghost) {
+      state.ghost.classList.toggle('valid', state.valid);
+      state.ghost.classList.toggle('invalid', !state.valid);
+    }
     // Apply rotation visual
     if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
   }
@@ -303,9 +419,13 @@ export function initBuildController(ctx) {
       state.ghost.style.top = `${snapY - (ctx.worldY || 0)}px`;
     }
     const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
-    state.valid = !!res.overall;
+    const affordable = ctx.canAfford ? !!ctx.canAfford(state.kind) : true;
+    state.valid = !!res.overall && affordable;
     tintGhost(res.perCell, res.overall);
-    if (state.ghost) { state.ghost.classList.toggle('valid', !!res.overall); state.ghost.classList.toggle('invalid', !res.overall); }
+    if (state.ghost) {
+      state.ghost.classList.toggle('valid', state.valid);
+      state.ghost.classList.toggle('invalid', !state.valid);
+    }
     if (state.ghostSprite) state.ghostSprite.style.transform = `rotate(${state.yawDeg}deg)`;
   }
 
@@ -377,6 +497,46 @@ export function initBuildController(ctx) {
     }
   }
 
+  // Update ghost position when camera moves (call every frame)
+  function updateGhostPosition() {
+    if (!state.active || !state.ghost || !state.kind) return;
+    
+    // Recalculate snap position using stored mouse screen coords + current camera
+    const tileSize = tileSizeRef ? (tileSizeRef() || 1) : 1;
+    const wx = lastMouseScreenX + (ctx.worldX || 0);
+    const wy = lastMouseScreenY + (ctx.worldY || 0);
+    const sz = getGridSizeForType(state.kind) || { width: 1, height: 1 };
+    const coerced = coerceFootprint(state.kind, sz);
+    const tilesW = coerced.width, tilesH = coerced.height;
+    let snapX = Math.floor(wx / tileSize) * tileSize;
+    let snapY = Math.floor(wy / tileSize) * tileSize;
+    const footW = tilesW * tileSize, footH = tilesH * tileSize;
+    
+    if (typeof adjustSnapToNeighbors === 'function') {
+      const adj = guard(() => adjustSnapToNeighbors(state.kind, snapX, snapY, tilesW, tilesH), 'bc:updateSnap') || { x: snapX, y: snapY };
+      snapX = adj.x; snapY = adj.y;
+    }
+    
+    // Clamp to world boundaries to prevent negative coordinates near edges
+    const worldW = (ctx.WORLD_COLS || 850) * tileSize;
+    const worldH = (ctx.WORLD_ROWS || 850) * tileSize;
+    snapX = Math.max(0, Math.min(snapX, worldW - footW));
+    snapY = Math.max(0, Math.min(snapY, worldH - footH));
+    
+    state.snapX = snapX;
+    state.snapY = snapY;
+    
+    // Reposition ghost relative to current camera position
+    state.ghost.style.left = `${snapX - (ctx.worldX || 0)}px`;
+    state.ghost.style.top = `${snapY - (ctx.worldY || 0)}px`;
+    
+    // Revalidate placement at new position
+    const res = evaluateFootprintAt(state.kind, snapX, snapY, tilesW, tilesH, footW, footH) || { overall: true, perCell: new Array(tilesW * tilesH).fill(true) };
+    const affordable = ctx.canAfford ? !!ctx.canAfford(state.kind) : true;
+    state.valid = !!res.overall && affordable;
+    tintGhost(res.perCell, res.overall);
+  }
+
   return {
     get state() { return state; },
     beginPlacement,
@@ -386,5 +546,6 @@ export function initBuildController(ctx) {
     wireBuildMenuInteractions,
     wireMapInteractions,
     refreshGhostLayout,
+    updateGhostPosition,
   };
 }

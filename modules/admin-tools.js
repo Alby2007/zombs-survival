@@ -1,7 +1,7 @@
 // Admin tools: delete mode for removing placed builds and nature
 // Usage: const AT = initAdminTools(ctx); AT.wire();
 // ctx: { gameMap, btnDelete, buildings, Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind, getGameStarted }
-import { guardCall } from './logger.js';
+import { guardCall, warn } from './logger-enhanced.js';
 
 export function initAdminTools(ctx = {}) {
   const {
@@ -11,9 +11,61 @@ export function initAdminTools(ctx = {}) {
     Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind,
     getGameStarted,
     removeFromGrid,
+    towerTargeting,
   } = ctx;
 
   let deleteActive = false;
+  let towerTargetingRef = towerTargeting || null;
+  const adminFlags = new Map();
+
+  function setFlag(key, value) {
+    const normalized = !!value;
+    adminFlags.set(key, normalized);
+    return normalized;
+  }
+
+  function getFlag(key, defaultValue = false) {
+    return adminFlags.has(key) ? adminFlags.get(key) : defaultValue;
+  }
+
+  function toggleFlag(key) {
+    const next = !getFlag(key, false);
+    adminFlags.set(key, next);
+    return next;
+  }
+
+  function setTowerTargeting(ref) {
+    towerTargetingRef = ref || null;
+  }
+
+  function forceTowerHeadRotation(eid, deg) {
+    if (!towerTargetingRef || typeof towerTargetingRef.getHeadEl !== 'function') {
+      warn('[force-rotate] tower targeting unavailable');
+      return;
+    }
+    const headEl = towerTargetingRef.getHeadEl(eid);
+    if (!headEl) {
+      warn('[force-rotate] no head', eid);
+      return;
+    }
+    const targetEl = headEl.querySelector ? (headEl.querySelector('.sprite-head') || headEl) : headEl;
+    if (!targetEl || !targetEl.style) {
+      warn('[force-rotate] head lacks style', eid);
+      return;
+    }
+    targetEl.style.transformOrigin = 'center';
+    targetEl.style.transformBox = 'fill-box';
+    targetEl.style.setProperty('--tower-rotation', `${deg}deg`);
+    targetEl.style.willChange = targetEl.style.willChange || 'transform';
+    try {
+      const computed = (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function')
+        ? window.getComputedStyle(targetEl).transform
+        : targetEl.style.transform;
+      console.debug('[force-rotate:applied]', computed);
+    } catch (err) {
+      console.debug('[force-rotate:applied]', err?.message || 'n/a');
+    }
+  }
 
   function setDeleteMode(active) {
     deleteActive = !!active;
@@ -99,5 +151,16 @@ export function initAdminTools(ctx = {}) {
     }
   }
 
-  return { wire, setDeleteMode, toggleDeleteMode };
+  return {
+    wire,
+    setDeleteMode,
+    toggleDeleteMode,
+    isDeleteModeActive: () => deleteActive,
+    adminFlags: adminFlags,
+    set: setFlag,
+    get: getFlag,
+    toggle: toggleFlag,
+    setTowerTargeting,
+    forceTowerHeadRotation,
+  };
 }

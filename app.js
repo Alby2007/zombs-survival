@@ -4,36 +4,200 @@
 import { getGridSizeForType } from './modules/grid-sizes.js';
 import { getBuildAssetsForKind, BUILD_COSTS } from './modules/build-assets.js';
 import { evaluateFootprintAt as BP_evaluateFootprintAt, adjustSnapToNeighbors as BP_adjustSnapToNeighbors } from './modules/build-placement.js';
-import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, ecsCreateEntity, SpriteEl, SpriteType, EntityGrid, HarvestableHits, HarvestableYieldKind, HarvestableYieldPerHit } from './modules/ecs.js';
+import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, ecsCreateEntity, SpriteEl, SpriteType, EntityGrid, HarvestableHits, HarvestableYieldKind, HarvestableYieldPerHit, TowerHeadEl, TowerTargetEid, TowerTargetX, TowerTargetY } from './modules/ecs.js';
 import { initBuildController } from './modules/build-controller.js';
+import { initBuildingLimits } from './modules/building-limits.js';
 import { initLanding } from './modules/landing.js';
-import { updateResourceUI as RU_updateResourceUI } from './modules/resource-ui.js';
+import { createResourceUIManager } from './modules/resource-ui-manager.js';
 import { initWorldTiles } from './modules/world-tiles.js';
 import { initUILayout } from './modules/ui-layout.js';
 import { initHands } from './modules/hands.js';
 import { initHandheldInventory } from './modules/handheld-inventory.js';
 import { initAdminTools } from './modules/admin-tools.js';
 import { initHarvesting } from './modules/harvesting.js';
+import { initArrowProjectile } from './modules/arrow-projectile.js';
+import { initBombProjectile } from './modules/bomb-projectile.js';
 import { initCombat } from './modules/combat.js';
-import { initTowerTargeting } from './modules/tower-targeting.js';
-import { initZombieSystem } from './modules/zombie-system.js';
+import { initWeaponArcIndicator } from './modules/weapon-arc-indicator.js';
+import { initDeathRespawnSystem } from './modules/death-respawn-system.js';
+import { initTowerTargeting } from './modules/tower-targeting-v2.js';
+import { initTowerCombat } from './modules/tower-combat-v2.js';
+import { initTowerRangeIndicator } from './modules/tower-range-indicator-v2.js';
+import { initBuildingHealth } from './modules/building-health.js';
+import { initBuildingUpgrade } from './modules/building-upgrade.js';
+import { initResourceGeneration } from './modules/resource-generation.js';
+import { BuildingTier, BuildingYaw, BuildingHealth, BuildingMaxHealth } from './modules/ecs.js';
+import { getBuildingAssetPath, getBuildingTierStats } from './modules/buildings/index.js';
+import { initZombieSystem, ZombieHealth, ZombieVelocityX, ZombieVelocityY } from './modules/zombie-system.js';
+import { initDayNightSystem } from './modules/day-night-system.js';
+import { initWaveSystem } from './modules/wave-system-v2.js';
 import { composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee, setWallElAsset, setEntityElAssetForKind } from './modules/dom-sprites.js';
-import { updateTimebar as TB_updateTimebar, updateWorldTOD as TB_updateWorldTOD } from './modules/timebar.js';
+import { updateTimebar as TB_updateTimebar, updateWorldTOD as TB_updateWorldTOD, getCycleState } from './modules/timebar.js';
 import { initSaveSystem } from './modules/save-system.js';
-import { DEV as LOGGER_DEV, guardCall, guard, debug, warn } from './modules/logger.js';
+import logger, { LogLevel, createLogger, DEV as LOGGER_DEV, guardCall, guard, debug, warn, error } from './modules/logger-enhanced.js';
+import gameState, { createGameState } from './modules/game-state.js';
 import * as CONST from './modules/constants.js';
 import { createCameraController } from './modules/camera.js';
 import { createEventManager } from './modules/event-manager.js';
 import { createFPSMonitor } from './modules/fps-monitor.js';
-import { isInViewport, SpatialHash, PerformanceMonitor } from './modules/performance.js';
+import { isInViewport, SpatialHash, createPerformanceSystem } from './modules/performance-system.js';
 import { TreeLifecycleManager, TreeState } from './modules/tree-lifecycle.js';
+import { createAimDebugOverlay } from './modules/aim-debug-overlay.js';
+import eventBus, { GameEvents } from './modules/event-bus.js';
+import ecsManager, { query, iterate, invalidateECSCaches } from './modules/ecs-enhanced.js';
+import { createCanvasTooltipSystem } from './modules/canvas-tooltip-system.js';
+
+// Global error handlers to prevent crashes
+window.addEventListener('error', (event) => {
+  error('[Global] Uncaught error:', event.error);
+  event.preventDefault(); // Prevent default browser error handling
+  return true; // Continue execution
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  error('[Global] Unhandled promise rejection:', event.reason);
+  event.preventDefault(); // Prevent default browser error handling
+});
 
 window.addEventListener('DOMContentLoaded', () => {
-  console.log('[Zombs] app.js booting (no game.js)');
-  // DOM
+  debug('[App] Booting (no game.js)');
+  
+  // Asset loading screen management
+  const loadingScreen = document.getElementById('loading-screen');
+  const loadingProgress = document.getElementById('loading-progress');
+  const loadingText = document.getElementById('loading-text');
+  const loadingPercent = document.getElementById('loading-percent');
+  
+  let progress = 0;
+  const loadingSteps = [
+    { percent: 20, text: 'Loading core systems...' },
+    { percent: 40, text: 'Initializing world...' },
+    { percent: 60, text: 'Loading sprites...' },
+    { percent: 80, text: 'Preparing game...' },
+    { percent: 100, text: 'Ready!' }
+  ];
+  
+  let currentStep = 0;
+  const loadingInterval = setInterval(() => {
+    if (currentStep < loadingSteps.length) {
+      const step = loadingSteps[currentStep];
+      progress = step.percent;
+      if (loadingProgress) loadingProgress.style.width = `${progress}%`;
+      if (loadingPercent) loadingPercent.textContent = `${progress}%`;
+      if (loadingText) loadingText.textContent = step.text;
+      currentStep++;
+    } else {
+      clearInterval(loadingInterval);
+      // Fade out loading screen
+      if (loadingScreen) {
+        loadingScreen.style.transition = 'opacity 0.5s ease';
+        loadingScreen.style.opacity = '0';
+        setTimeout(() => {
+          if (loadingScreen) loadingScreen.style.display = 'none';
+        }, 500);
+      }
+    }
+  }, 400); // Each step takes 400ms (total 2 seconds)
+  
   const gameMap = document.querySelector('.game-map');
   const tilesEl = document.getElementById('tiles');
   const entitiesEl = document.getElementById('entities') || (() => { const d = document.createElement('div'); d.id = 'entities'; d.style.position = 'absolute'; d.style.inset = '0'; d.style.zIndex = '5'; gameMap.appendChild(d); return d; })();
+  
+  // Create canvas overlay for tooltips, range indicators, etc.
+  const tooltipCanvas = document.createElement('canvas');
+  tooltipCanvas.id = 'tooltip-canvas';
+  tooltipCanvas.style.position = 'absolute';
+  tooltipCanvas.style.top = '0';
+  tooltipCanvas.style.left = '0';
+  tooltipCanvas.style.width = '100%';
+  tooltipCanvas.style.height = '100%';
+  tooltipCanvas.style.pointerEvents = 'none'; // Let clicks pass through to buildings
+  tooltipCanvas.style.zIndex = '15'; // Above entities (5) but below UI
+  gameMap.appendChild(tooltipCanvas);
+  
+  const tooltipCtx = tooltipCanvas.getContext('2d');
+  
+  // Resize canvas to match viewport
+  function resizeTooltipCanvas() {
+    const rect = gameMap.getBoundingClientRect();
+    tooltipCanvas.width = rect.width;
+    tooltipCanvas.height = rect.height;
+  }
+  resizeTooltipCanvas();
+  window.addEventListener('resize', resizeTooltipCanvas);
+  
+  // Mouse handlers for tooltip canvas
+  tooltipCanvas.addEventListener('mousemove', (e) => {
+    const rect = tooltipCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    if (CanvasTooltipSystem.isVisible()) {
+      // Update mouse position for hover effects
+      CanvasTooltipSystem.updateMouse(x, y);
+      
+      // Change cursor to pointer when hovering a button
+      tooltipCanvas.style.cursor = CanvasTooltipSystem.hoveredButton ? 'pointer' : 'default';
+    } else {
+      tooltipCanvas.style.cursor = 'default';
+    }
+  });
+  
+  tooltipCanvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return; // Only left click
+    if (!CanvasTooltipSystem.isVisible()) return; // No tooltip, let click pass through
+    
+    const rect = tooltipCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    const result = CanvasTooltipSystem.handleClick(x, y);
+    
+    if (result) {
+      // Clicked on tooltip area
+      e.stopPropagation();
+      e.preventDefault();
+      
+      if (result.action && result.action !== 'inside-tooltip') {
+        // Button clicked - execute action
+        handleTooltipAction(result.action, result.kind, result.eid);
+      }
+      // If inside-tooltip, do nothing (keep tooltip open)
+    } else {
+      // Clicked outside tooltip bounds
+      // Check what's underneath the canvas AND tiles
+      tooltipCanvas.style.pointerEvents = 'none';
+      tilesEl.style.pointerEvents = 'none'; // Also disable tiles to see buildings
+      const elementBelow = document.elementFromPoint(e.clientX, e.clientY);
+      tooltipCanvas.style.pointerEvents = 'auto';
+      tilesEl.style.pointerEvents = 'auto';
+      
+      const clickedBuilding = elementBelow?.closest('.entity.build');
+      
+      if (clickedBuilding) {
+        // Find building data from buildings array by matching element
+        const buildingData = buildings.find(b => b.el === clickedBuilding);
+        
+        if (buildingData) {
+          const { eid, type: kind, x, y } = buildingData;
+          
+          // Directly show the new building's tooltip
+          CanvasTooltipSystem.show(x, y, kind, eid);
+          debug('[Tooltip] Switched to', kind, 'eid:', eid);
+        } else {
+          // Building not found in array, close tooltip
+          CanvasTooltipSystem.hide();
+        }
+      } else {
+        // Clicked empty space - close tooltip
+        CanvasTooltipSystem.hide();
+      }
+    }
+  });
+  
+  // NOTE: Removed redundant gameMap click handler that was closing tooltips after switching
+  // All tooltip logic is now handled by the tooltip canvas click handler above
+  
   const buildMenu = document.getElementById('build-menu');
   const inventory = document.getElementById('inventory');
   const modeToggle = document.getElementById('mode-toggle');
@@ -73,7 +237,7 @@ window.addEventListener('DOMContentLoaded', () => {
   
   // Initialize event manager for centralized listener tracking
   const events = createEventManager('App');
-  console.log('[App] Event manager initialized');
+  debug('[App] Event manager initialized');
   
   // Initialize FPS monitor (hidden by default, toggle with F key)
   const fpsMonitor = createFPSMonitor({
@@ -83,10 +247,14 @@ window.addEventListener('DOMContentLoaded', () => {
     showWarnings: false,
     displayPosition: 'top-left',
   });
-  console.log('[App] FPS monitor initialized (press F to toggle)');
+  debug('[App] FPS monitor initialized (press F to toggle)');
   
-  // Initialize performance profiler (toggle with P key)
-  const profiler = new PerformanceMonitor();
+  // Initialize unified performance system (toggle with P key)
+  const perfSystem = createPerformanceSystem({
+    budgetWarnings: false, // Disabled to reduce GC pressure
+    autoReport: false
+  });
+  debug('[App] Performance system initialized (unified, press P to toggle)');
   
   // Spatial hash for collision optimization (initialized after tileSize is set)
   let collisionHash = null;
@@ -94,8 +262,20 @@ window.addEventListener('DOMContentLoaded', () => {
   // Tree lifecycle manager for regrowth
   const treeLifecycle = new TreeLifecycleManager();
   
+  // Initialize centralized game state
+  gameState.set('playerWorldX', 10 * CONST.TILE_SIZE);
+  gameState.set('playerWorldY', CONST.WORLD_ROWS * CONST.TILE_SIZE - 10 * CONST.TILE_SIZE);
+  gameState.set('tileSize', CONST.TILE_SIZE);
+  gameState.set('placementGridSize', CONST.DEFAULT_GRID_SIZE);
+  debug('[App] Game state initialized');
+
+  // Convenience accessors (will migrate to gameState.get() over time)
+  let worldX = 0, worldY = 0;
+  let playerWorldX = gameState.get('playerWorldX');
+  let playerWorldY = gameState.get('playerWorldY');
+
   // Dev flag + logger
-  try { window.__DEV__ = LOGGER_DEV; } catch (e) { console.warn('[Init] Failed to set __DEV__:', e); }
+  try { window.__DEV__ = LOGGER_DEV; } catch (e) { warn('[Init] Failed to set __DEV__:', e); }
   // Grid calibration indicator (created lazily)
   let gridIndicatorEl = null;
   function showGridIndicator() {
@@ -105,11 +285,35 @@ window.addEventListener('DOMContentLoaded', () => {
         gridIndicatorEl.id = 'grid-indicator';
         document.body.appendChild(gridIndicatorEl);
       }
+
+  function onStoneHarvested(eid) {
+    const index = natureNodes.findIndex(n => n.eid === eid);
+    if (index === -1) return;
+    const node = natureNodes[index];
+    debug(`[Stone] Removing harvested stone eid=${eid} at (${node.x}, ${node.y})`);
+
+    // Remove DOM element if still attached
+    try {
+      if (node.el && node.el.parentElement) node.el.parentElement.removeChild(node.el);
+    } catch (err) {
+      warn('[Stone] Failed to remove stone element:', err);
+    }
+
+    // Remove from nature node collections
+    natureNodes.splice(index, 1);
+    if (visibleNatureNodes) visibleNatureNodes.delete(node);
+
+    // Clean up spatial data
+    try { removeCollider(eid); } catch (err) { warn('[Stone] removeCollider error:', err); }
+    if (entityGrid) {
+      try { entityGrid.removeEntity(eid); } catch (err) { warn('[Stone] removeEntity error:', err); }
+    }
+  }
       gridIndicatorEl.textContent = `Grid: ${placementGridSize}px`;
       gridIndicatorEl.style.opacity = '1';
       clearTimeout(gridIndicatorEl._t);
-      gridIndicatorEl._t = setTimeout(() => { try { gridIndicatorEl.style.opacity = '0'; } catch (e) { console.warn('[GridIndicator]', e); } }, 900);
-    } catch (e) { console.warn('[Init] Context menu setup:', e); }
+      gridIndicatorEl._t = setTimeout(() => { try { gridIndicatorEl.style.opacity = '0'; } catch (e) { warn('[GridIndicator]', e); } }, 900);
+    } catch (e) { warn('[Init] Context menu setup:', e); }
   }
   // Disable browser context menu within the game map area (using event manager)
   try {
@@ -117,7 +321,7 @@ window.addEventListener('DOMContentLoaded', () => {
       gameMap._ctxMenuBlocked = true;
       events.on(gameMap, 'contextmenu', (e) => { e.preventDefault(); });
     }
-  } catch (e) { console.warn('[Init] Context menu setup:', e); }
+  } catch (e) { warn('[Init] Context menu setup:', e); }
   // Fallback: capture phase blocker if event originates inside .game-map
   try {
     if (!window._globalCtxMenuBlocked) {
@@ -127,48 +331,84 @@ window.addEventListener('DOMContentLoaded', () => {
           if (gameMap && gameMap.contains(e.target)) {
             e.preventDefault();
           }
-        } catch (e) { console.warn('[Init] Context menu setup:', e); }
+        } catch (e) { warn('[Init] Context menu setup:', e); }
       }, { capture: true });
     }
-  } catch (e) { console.warn('[Init] Context menu setup:', e); }
+  } catch (e) { warn('[Init] Context menu setup:', e); }
   // Hide debug overlays (purple crosshair and bounds box)
-  try { if (crosshair) crosshair.style.display = 'none'; } catch (e) { console.warn('[Init] Crosshair hide:', e); }
-  try { if (debugBounds) debugBounds.style.display = 'none'; } catch (e) { console.warn('[Init] DebugBounds hide:', e); }
+  try { if (crosshair) crosshair.style.display = 'none'; } catch (e) { warn('[Init] Crosshair hide:', e); }
+  try { if (debugBounds) debugBounds.style.display = 'none'; } catch (e) { warn('[Init] DebugBounds hide:', e); }
   // Resources UI
   const valWood = document.getElementById('val-wood');
   const valStone = document.getElementById('val-stone');
   const valGold = document.getElementById('val-gold');
   const valTokens = document.getElementById('val-tokens');
   const valWave = document.getElementById('val-wave');
+  const valDays = document.getElementById('val-days');
+  
+  // Initialize Resource UI Manager (event-driven, replaces per-frame updates)
+  const resourceUIManager = createResourceUIManager({ eventBus });
+  resourceUIManager.init({
+    valWood,
+    valStone,
+    valGold,
+    valTokens,
+    valWave,
+    valDays,
+    container: document.getElementById('resource-panel')
+  });
+  resourceUIManager.subscribeToEvents(eventBus);
+  debug('[App] Resource UI Manager initialized (event-driven)');
 
   // World/grid config (using constants)
-  let tileSize = CONST.TILE_SIZE;
+  let tileSize = gameState.get('tileSize');
   // Placement grid size (can be calibrated independently of world tile size)
-  let placementGridSize = CONST.DEFAULT_GRID_SIZE;
+  let placementGridSize = gameState.get('placementGridSize');
   let viewportCols = CONST.TARGET_COLS + CONST.VIEWPORT_BUFFER * 2;
   let viewportRows = CONST.TARGET_ROWS + CONST.VIEWPORT_BUFFER * 2;
   let tiles = [];
 
-  // Game state
-  let gameStarted = false;
-  let mode = 'combat';
-  let worldX = 0, worldY = 0;
-  // Spawn player at bottom-left corner (10 tiles from edges on doubled map)
-  let playerWorldX = 400;  // 10 tiles from left (10 * 40px)
-  let playerWorldY = 30320;  // 10 tiles from bottom (768*40 - 10*40)
-  const resources = { wood: 0, stone: 0, gold: 0, tokens: 0 };
-  let waveLevel = 0;
-  let stashPlaced = false;
-  let playerHealth = 750;
-  const playerMaxHealth = 750;
+  // Aim debug overlay
+  const aimDebugOverlay = createAimDebugOverlay({
+    parent: gameMap,
+    getWorldOffset: () => ({ worldX, worldY }),
+    getPixelRatio: () => (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
+  });
+
+  let AdminRef = null;
+
+  // Game state (now managed by gameState)
+  let gameStarted = false; // Will migrate to gameState.get('gameStarted')
+  let mode = gameState.get('mode'); // 'combat' | 'build'
+  const resources = { 
+    get wood() { return gameState.get('wood'); },
+    set wood(v) { gameState.set('wood', v); },
+    get stone() { return gameState.get('stone'); },
+    set stone(v) { gameState.set('stone', v); },
+    get gold() { return gameState.get('gold'); },
+    set gold(v) { gameState.set('gold', v); },
+    get tokens() { return gameState.get('tokens'); },
+    set tokens(v) { gameState.set('tokens', v); }
+  };
+  let waveLevel = gameState.get('waveLevel');
+  let stashPlaced = gameState.get('stashPlaced');
+  let playerHealth = gameState.get('playerHealth');
+  const playerMaxHealth = gameState.get('playerMaxHealth');
+  let playerLastDamageTime = gameState.get('playerLastDamageTime');
+  const PLAYER_REGEN_RATE = 2; // HP per second
+  const PLAYER_REGEN_DELAY = 5000; // 5 seconds after taking damage
   const buildings = [];
   // Nature nodes (trees and stones)
   const natureNodes = []; // {type:'tree'|'stone', x:number, y:number, el:HTMLElement, eid:number, coreR:number}
   // Inventory state (slots, slot 0 = pickaxe)
-  let selectedInvIndex = 0;
-  let timePaused = false;
-  let currentSaveName = '';
-  let savedTodElapsedMs = null;
+  let selectedInvIndex = gameState.get('selectedInvIndex');
+  let timePaused = gameState.get('timePaused');
+  let currentSaveName = gameState.get('currentSaveName');
+  let savedTodElapsedMs = gameState.get('savedTodElapsedMs');
+  let timebarT0 = gameState.get('timebarT0');
+  let t0 = gameState.get('t0');
+  let dayLabelCache = '1';
+  let movementFrozenUntil = 0; // Timestamp when movement becomes allowed
 
   // --- Nature (trees/stones) spawning - using constants from modules/constants.js ---
 
@@ -209,6 +449,10 @@ window.addEventListener('DOMContentLoaded', () => {
     // Type
     Has.Type.add(eid);
     TypeKind.set(eid, type);
+    
+    // Invalidate query caches after creating entity with components
+    invalidateECSCaches();
+    
     return eid;
   }
 
@@ -268,7 +512,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Keep nature nodes at least 5 tiles from world boundaries (OOB buffer)
     const OOB_BUFFER = tileSize * 5;
     const isInOOBBuffer = (x, y) => (x < OOB_BUFFER || x > worldW - OOB_BUFFER || y < OOB_BUFFER || y > worldH - OOB_BUFFER);
-    console.log(`[Nature] World: ${worldW}x${worldH}, OOB_BUFFER: ${OOB_BUFFER}, Safe zone: ${OOB_BUFFER} to ${worldW - OOB_BUFFER} (x), ${OOB_BUFFER} to ${worldH - OOB_BUFFER} (y)`);
+    debug(`[Nature] World: ${worldW}x${worldH}, OOB_BUFFER: ${OOB_BUFFER}, Safe zone: ${OOB_BUFFER} to ${worldW - OOB_BUFFER} (x), ${OOB_BUFFER} to ${worldH - OOB_BUFFER} (y)`);
     const pushNodeInCell = (type, c, r) => {
       const x0 = c * cellW + padX;
       const y0 = r * cellH + padY;
@@ -345,7 +589,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Clear previous nodes (but preserve OOB trees)
     const oobTrees = natureNodes.filter(n => n.isOOB);
-    console.log(`[Nature] Preserving ${oobTrees.length} OOB trees, clearing ${natureNodes.length - oobTrees.length} regular nodes`);
+    debug(`[Nature] Preserving ${oobTrees.length} OOB trees, clearing ${natureNodes.length - oobTrees.length} regular nodes`);
     for (const n of natureNodes) { 
       if (!n.isOOB && n.el && n.el.parentElement) {
         n.el.parentElement.removeChild(n.el); 
@@ -372,11 +616,11 @@ window.addEventListener('DOMContentLoaded', () => {
     const yCoords = natureNodes.map(n => n.y);
     const minX = Math.min(...xCoords), maxX = Math.max(...xCoords);
     const minY = Math.min(...yCoords), maxY = Math.max(...yCoords);
-    console.log(`[Nature] Spawned ${natureNodes.length} nodes. Range: x=[${minX}, ${maxX}], y=[${minY}, ${maxY}]`);
+    debug(`[Nature] Spawned ${natureNodes.length} nodes. Range: x=[${minX}, ${maxX}], y=[${minY}, ${maxY}]`);
     if (violators.length > 0) {
-      console.warn(`[Nature] ⚠️ WARNING: ${violators.length} nodes in OOB buffer!`, violators.slice(0, 10).map(n => `${n.type}@(${n.x},${n.y})`));
+      warn(`[Nature] ⚠️ WARNING: ${violators.length} nodes in OOB buffer!`, violators.slice(0, 10).map(n => `${n.type}@(${n.x},${n.y})`));
     } else {
-      console.log(`[Nature] ✓ All nodes respect ${OOB_BUFFER}px buffer`);
+      debug(`[Nature] ✓ All nodes respect ${OOB_BUFFER}px buffer`);
     }
   }
 
@@ -408,8 +652,10 @@ window.addEventListener('DOMContentLoaded', () => {
       buildings: buildingSnaps,
       nature: natureSnap,
       todElapsedMs: (t0 === null ? 0 : Math.max(0, Date.now() - t0)),
+      buildingCounts: BuildingLimits.getAllCounts(),
+      stashTier: (buildings.find(b => b.type === 'stash')?.eid) ? (BuildingTier.get(buildings.find(b => b.type === 'stash').eid) || 1) : 1,
     };
-    console.log('[Save] Snapshot', { px: derivedPX, py: derivedPY, buildings: buildingSnaps.length, nature: natureSnap.length });
+    debug('[Save] Snapshot', { px: derivedPX, py: derivedPY, buildings: buildingSnaps.length, nature: natureSnap.length });
     return snap;
   }
 
@@ -431,7 +677,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   function applySnapshot(snap) {
     if (!snap || typeof snap !== 'object') {
-      console.warn('[Load] Invalid snapshot data');
+      warn('[Load] Invalid snapshot data');
       return;
     }
     // Clear dynamic world
@@ -489,7 +735,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Restore player/camera
     if (typeof snap.playerWorldX === 'number') playerWorldX = snap.playerWorldX;
     if (typeof snap.playerWorldY === 'number') playerWorldY = snap.playerWorldY;
-    console.log('[Load] Position', { px: playerWorldX, py: playerWorldY });
+    debug('[Load] Position', { px: playerWorldX, py: playerWorldY });
     
     // Restore TOD elapsed
     if (typeof snap.todElapsedMs === 'number' && isFinite(snap.todElapsedMs) && snap.todElapsedMs >= 0) {
@@ -497,6 +743,10 @@ window.addEventListener('DOMContentLoaded', () => {
     } else {
       savedTodElapsedMs = null;
     }
+    t0 = null;
+    timebarT0 = null;
+    dayLabelCache = '1';
+    if (valDays) valDays.textContent = '1';
     
     // Restore resources and wave
     resources.wood = snap.resources?.wood || 0;
@@ -517,14 +767,44 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     }
     
+    // Restore building limits
+    if (snap.buildingCounts) {
+      BuildingLimits.setAllCounts(snap.buildingCounts);
+      debug('[Load] Restored building counts');
+    }
+    if (typeof snap.stashTier === 'number' && snap.stashTier >= 1) {
+      BuildingLimits.setStashTier(snap.stashTier);
+      debug('[Load] Restored stash tier:', snap.stashTier);
+    }
+    updateAllBuildCounters();
+    
     // Restore stash gating
     stashPlaced = !!snap.stashPlaced || buildings.some(b => b.type === 'stash');
     guardCall(UI, 'updateBuildMenuGating');
     
+    // Update minimap stash marker if stash exists
+    if (stashPlaced) {
+      const stashBuilding = buildings.find(b => b.type === 'stash');
+      if (stashBuilding) {
+        guardCall(WT, 'updateMinimapStash', stashBuilding.x, stashBuilding.y);
+        // Update button text based on current wave state
+        if (WaveSystem) {
+          const currentWave = guardCall(WaveSystem, 'getCurrentWave') || 1;
+          setTimeout(() => {
+            if (stashBuilding.el && stashBuilding.el._waveButton) {
+              const btn = stashBuilding.el._waveButton;
+              btn.textContent = `Wave ${currentWave} at Night`;
+              btn.classList.add('disabled');
+            }
+          }, 100);
+        }
+      }
+    }
+    
     // Update UI
     guardCall(WT, 'updateTilesPosition');
     guardCall(WT, 'updateMinimapPosition', playerWorldX, playerWorldY);
-    RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
+    // Resource UI now updates via events (no per-frame update needed)
   }
 
   // Placement gate: stash must be placed before other builds
@@ -535,10 +815,19 @@ window.addEventListener('DOMContentLoaded', () => {
     return kind !== 'stash';
   };
 
+  const canAffordBuild = (kind) => {
+    const costs = (BUILD_COSTS && BUILD_COSTS[kind]) || null;
+    if (!costs) return true;
+    return Object.entries(costs).every(([resourceKey, amount]) => (resources[resourceKey] || 0) >= (amount || 0));
+  };
+
   // Movement state
   let inputDir = { x: 0, y: 0 };
   let baseSpeedPps = 60; // pixels per second
   let lastTimestamp = null;
+  let lastFrameTime = 0; // For frame rate limiting
+  const TARGET_FPS = 120;
+  const MIN_FRAME_TIME = 1000 / TARGET_FPS; // 8.33ms for 120 FPS
   const keys = { w: false, a: false, s: false, d: false };
   let lastMoveDir = { x: 0, y: 0 };
   let glideActive = false;
@@ -558,6 +847,26 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!collisionHash) {
       collisionHash = new SpatialHash(tileSize * 4); // 4-tile cells
     }
+  }
+
+  function upsertCollider(eid, override = null) {
+    if (!collisionHash || eid == null) return;
+    const ex = override?.x ?? PositionX.get(eid);
+    const ey = override?.y ?? PositionY.get(eid);
+    if (typeof ex !== 'number' || typeof ey !== 'number') return;
+    const radius = override?.r ?? (ColliderCoreR.get(eid) || 0);
+    const kind = override?.kind ?? (TypeKind.get(eid) || '');
+    collisionHash.update({ eid, x: ex, y: ey, r: radius, kind });
+  }
+
+  function removeCollider(eid) {
+    if (!collisionHash || eid == null) return;
+    collisionHash.remove(eid);
+  }
+
+  function queryColliders(cx, cy, radius) {
+    if (!collisionHash) return [];
+    return collisionHash.query(cx, cy, radius) || [];
   }
 
   function computeTileSizeAndGrid() {
@@ -593,40 +902,45 @@ window.addEventListener('DOMContentLoaded', () => {
     GRASS_OOB_SRC: CONST.GRASS_OOB_SRC,
   });
 
-  // Admin tools: delete mode
-  const Admin = initAdminTools({
-    gameMap,
-    btnDelete,
-    buildings,
-    Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind,
-    getGameStarted: () => gameStarted,
-    getWorldX: () => worldX,
-    getWorldY: () => worldY,
-    removeFromGrid: (eid) => { ensureEntityGrid(); if (entityGrid && typeof entityGrid.removeEntity === 'function') guardCall(entityGrid, 'removeEntity', eid); },
-  });
-  Admin.wire();
-  events.on(window, 'keyup', (e) => {
-    // Don't process input if game hasn't started (landing screen is active)
-    if (!gameStarted) return;
-
-    const key = (e.key || '').toLowerCase();
-    const hadInput = (keys.w || keys.a || keys.s || keys.d);
-    if (key === 'w') keys.w = false;
-    if (key === 'a') keys.a = false;
-    if (key === 's') keys.s = false;
-    if (key === 'd') keys.d = false;
-    recomputeInputDir();
-    const anyNow = (keys.w || keys.a || keys.s || keys.d);
-    if (!anyNow && hadInput) {
-      glideActive = true;
-      glideEndTime = performance.now() + CONST.GLIDE_DURATION_MS;
-      glideStartSpeedPps = baseSpeedPps * CONST.GLIDE_START_MULT;
-    }
-  });
-
   // Combat and Harvesting systems - forward declarations
   let Combat = null;
   let Harvesting = null;
+
+  // Building Limits System
+  const BuildingLimits = initBuildingLimits();
+
+  // Update build counter in tooltip
+  function updateBuildCounter(kind) {
+    const counter = buildMenu.querySelector(`.tip-counter[data-kind="${kind}"]`);
+    if (counter) {
+      const current = BuildingLimits.getCount(kind);
+      const limit = BuildingLimits.getLimit(kind);
+      counter.textContent = `${current}/${limit}`;
+      if (current >= limit) {
+        counter.classList.add('at-limit');
+      } else {
+        counter.classList.remove('at-limit');
+      }
+    }
+  }
+
+  // Update all build counters
+  function updateAllBuildCounters() {
+    const counters = buildMenu.querySelectorAll('.tip-counter[data-kind]');
+    counters.forEach(counter => {
+      const kind = counter.getAttribute('data-kind');
+      if (kind) {
+        const current = BuildingLimits.getCount(kind);
+        const limit = BuildingLimits.getLimit(kind);
+        counter.textContent = `${current}/${limit}`;
+        if (current >= limit) {
+          counter.classList.add('at-limit');
+        } else {
+          counter.classList.remove('at-limit');
+        }
+      }
+    });
+  }
   
   // Hands (held sprite following the mouse) - must be initialized before HandInv
   const HELD_HANDS_SRC = 'assets/ui/handheld inventory/hands/player-pickaxe-t1-2.svg';
@@ -684,11 +998,13 @@ window.addEventListener('DOMContentLoaded', () => {
     if (scale === 0) {
       node.el.style.display = 'none';
       node.el.style.opacity = '0';
-      console.log(`[Tree] Hiding tree ${eid} (scale=0, state=${state})`);
+      debug(`[Tree] Hiding tree ${eid} (scale=0, state=${state})`);
+      removeCollider(eid);
     } else {
       node.el.style.display = 'block';
       node.el.style.opacity = state === TreeState.REGROWING ? '0.7' : '1.0';
-      console.log(`[Tree] Showing tree ${eid} (scale=${scale.toFixed(2)}, state=${state})`);
+      debug(`[Tree] Showing tree ${eid} (scale=${scale.toFixed(2)}, state=${state})`);
+      upsertCollider(eid, { eid, x: node.x, y: node.y, r: coreR, kind: node.type });
     }
     
     // Update collision radius
@@ -700,12 +1016,12 @@ window.addEventListener('DOMContentLoaded', () => {
     if (state === TreeState.ALIVE && !Has.Harvestable.has(eid)) {
       Has.Harvestable.add(eid);
       HarvestableHits.set(eid, 5);
-      console.log(`[Tree] Tree ${eid} is now ALIVE and harvestable again`);
+      debug(`[Tree] Tree ${eid} is now ALIVE and harvestable again`);
     }
     // Remove from harvestable set when tree is harvested (hidden)
     else if (state === TreeState.HARVESTED && Has.Harvestable.has(eid)) {
       Has.Harvestable.delete(eid);
-      console.log(`[Tree] Tree ${eid} removed from harvestable set (harvested)`);
+      debug(`[Tree] Tree ${eid} removed from harvestable set (harvested)`);
     }
   }
 
@@ -722,26 +1038,26 @@ window.addEventListener('DOMContentLoaded', () => {
     // Check if already processed (prevent duplicate calls)
     const treeData = treeLifecycle.getTree(eid);
     if (treeData && treeData.state !== TreeState.ALIVE) {
-      console.log(`[Tree] Tree ${eid} already processed (state=${treeData.state}), ignoring duplicate call`);
+      debug(`[Tree] Tree ${eid} already processed (state=${treeData.state}), ignoring duplicate call`);
       return; // Already harvested, ignore duplicate call
     }
     
-    console.log(`[Tree] Tree ${eid} fully harvested at position (${node.x}, ${node.y})`);
-    console.log(`[Tree] Tree lifecycle data before harvest:`, treeData);
+    debug(`[Tree] Tree ${eid} fully harvested at position (${node.x}, ${node.y})`);
+    debug(`[Tree] Tree lifecycle data before harvest:`, treeData);
     
     // Mark tree as harvested in lifecycle system (pass current time)
     const success = treeLifecycle.harvestTree(eid, performance.now());
-    console.log(`[Tree] Lifecycle harvestTree result: ${success}`);
+    debug(`[Tree] Lifecycle harvestTree result: ${success}`);
     
     if (success) {
-      console.log(`[Tree] ✓ Tree ${eid} marked as HARVESTED, will respawn in 60 seconds`);
+      debug(`[Tree] ✓ Tree ${eid} marked as HARVESTED, will respawn in 60 seconds`);
       updateTreeVisuals(eid, 0, TreeState.HARVESTED);
       
       // Verify the tree was properly hidden
       const updatedTreeData = treeLifecycle.getTree(eid);
-      console.log(`[Tree] Tree lifecycle data after harvest:`, updatedTreeData);
+      debug(`[Tree] Tree lifecycle data after harvest:`, updatedTreeData);
     } else {
-      console.warn(`[Tree] ✗ Failed to harvest tree ${eid} - may be border tree`);
+      warn(`[Tree] ✗ Failed to harvest tree ${eid} - may be border tree`);
     }
   }
 
@@ -752,13 +1068,15 @@ window.addEventListener('DOMContentLoaded', () => {
     tileSizeRef: () => tileSize,
     getMode: () => mode,
     getEquippedItem: () => {
-      // Use cached slots
-      const slots = getInventorySlots();
-      if (!slots || slots.length === 0 || selectedInvIndex < 0 || selectedInvIndex >= slots.length) {
+      // Get slot contents from HandInv
+      if (!HandInv || !HandInv.getSlots) return null;
+      const slots = HandInv.getSlots();
+      if (!slots || selectedInvIndex < 0 || selectedInvIndex >= slots.length) {
         return null;
       }
-      // Check if pickaxe is equipped (slot 0 has pickaxe by default)
-      return selectedInvIndex === 0 ? 'pickaxe' : null;
+      // Check if any pickaxe tier is equipped (pickaxe_t1, pickaxe_t2, etc.)
+      const itemId = slots[selectedInvIndex];
+      return itemId && itemId.startsWith('pickaxe_t') ? 'pickaxe' : null;
     },
     getPickaxeTier: () => {
       // Get tier from currently selected inventory slot
@@ -766,28 +1084,37 @@ window.addEventListener('DOMContentLoaded', () => {
     },
     addResource: (kind, amount) => {
       const before = resources[kind] || 0;
-      resources[kind] = (resources[kind] || 0) + amount;
+      resources[kind] = Math.min(250000, (resources[kind] || 0) + amount); // Cap at 250,000
       const after = resources[kind];
+      const actualGain = after - before;
+      
       // Reduced logging spam
       if (after % 10 === 0 || after <= 5) {
-        console.log(`[Resources] ${kind}: ${after}`);
+        debug(`[Resources] ${kind}: ${after}`);
       }
       
-      // Update UI elements directly
-      if (valWood && kind === 'wood') valWood.textContent = resources.wood;
-      if (valStone && kind === 'stone') valStone.textContent = resources.stone;
-      if (valGold && kind === 'gold') valGold.textContent = resources.gold;
-      if (valTokens && kind === 'tokens') valTokens.textContent = resources.tokens;
+      // Emit resource gain event (ResourceUIManager will handle UI update)
+      eventBus.emit(GameEvents.RESOURCE_GAIN, {
+        resource: kind,
+        amount: actualGain,
+        total: after,
+        source: 'harvesting'
+      });
     },
     onEntityDestroyed: (eid, kind) => {
       // Called when a harvestable entity is fully destroyed
       if (kind === 'tree') {
         onTreeHarvested(eid);
+      } else if (kind === 'stone') {
+        onStoneHarvested(eid);
       }
     },
     onCombatSwing: (facingDeg) => {
       // Dual-use: pickaxe also deals combat damage
-      const equipped = selectedInvIndex === 0 ? 'pickaxe' : null;
+      if (!HandInv || !HandInv.getSlots) return;
+      const slots = HandInv.getSlots();
+      const itemId = slots[selectedInvIndex];
+      const equipped = itemId && itemId.startsWith('pickaxe_t') ? 'pickaxe' : null;
       if (equipped === 'pickaxe' && Combat) {
         const tier = HandInv?.getSelectedTier ? HandInv.getSelectedTier() : 1;
         guardCall(Combat, 'applyCombatAttack', 'pickaxe', tier, facingDeg);
@@ -799,8 +1126,82 @@ window.addEventListener('DOMContentLoaded', () => {
   const ZombieSystem = initZombieSystem({
     entitiesEl,
     tileSize,
+    upsertCollider: (eid, data) => upsertCollider(eid, data),
+    removeCollider: (eid) => removeCollider(eid),
+    queryNearby: (x, y, radius) => queryColliders(x, y, radius),
   });
-  console.log('[Zombs] Zombie system initialized');
+  debug('[Zombs] Zombie system initialized');
+
+  // Initialize Day/Night System (V2) with Event Bus
+  const DayNightSystem = initDayNightSystem({
+    onNightStart: (cycleCount) => {
+      if (LOGGER_DEV) console.log(`[DayNight] 🌙 Night ${cycleCount + 1} has fallen!`);
+      eventBus.emit(GameEvents.NIGHT_START, { cycleCount });
+    },
+    onDayStart: (cycleCount) => {
+      if (LOGGER_DEV) console.log(`[DayNight] ☀️ Day ${cycleCount + 1} has dawned!`);
+      eventBus.emit(GameEvents.DAY_START, { cycleCount });
+    },
+    CYCLE_MS: CONST.CYCLE_MS,
+    FADE_MS: CONST.FADE_MS,
+  });
+  debug('[Zombs] Day/Night system initialized');
+  
+  // Expose DayNightSystem globally for tooltips and other systems
+  window.DayNightSystem = DayNightSystem;
+
+  // Initialize Wave System (V2)
+  const WaveSystem = initWaveSystem({
+    spawnZombie: (config) => {
+      if (ZombieSystem && ZombieSystem.spawnZombie) {
+        // spawnZombie(x, y, zombieClass, color, tier) - MUST return entity ID
+        debug(`[App] Wave spawn wrapper called:`, config);
+        const eid = guardCall(ZombieSystem, 'spawnZombie', config.x, config.y, config.class, config.color, config.tier);
+        debug(`[App] Wave spawn returned eid:`, eid);
+        if (eid) {
+          eventBus.emit(GameEvents.ZOMBIE_SPAWN, { eid, class: config.class, tier: config.tier, x: config.x, y: config.y });
+        }
+        return eid; // Return entity ID for tracking
+      }
+      console.warn('[App] ZombieSystem not available for wave spawn');
+      return null;
+    },
+    worldSize: { 
+      w: CONST.WORLD_COLS * tileSize, 
+      h: CONST.WORLD_ROWS * tileSize 
+    },
+    getGoldStashPosition: () => {
+      const stashBuilding = buildings.find(b => b.type === 'stash');
+      return stashBuilding ? { x: stashBuilding.x, y: stashBuilding.y } : null;
+    },
+    getTileSize: () => tileSize,
+    onWaveStart: (waveNumber) => {
+      if (LOGGER_DEV) console.log(`[Wave] ⚔️ Wave ${waveNumber} started!`);
+      eventBus.emit(GameEvents.WAVE_START, { waveNumber });
+    },
+    onWaveComplete: (waveNumber, stats) => {
+      if (LOGGER_DEV) console.log(`[Wave] ✅ Wave ${waveNumber} complete! Stats:`, stats);
+      // Update gold stash button when wave completes
+      const stashBuilding = buildings.find(b => b.type === 'stash');
+      if (stashBuilding && stashBuilding.el && stashBuilding.el._waveButton) {
+        const btn = stashBuilding.el._waveButton;
+        const nextWave = waveNumber + 1;
+        
+        // Update button text to show next wave
+        btn.textContent = `Ready for Wave ${nextWave}`;
+        
+        // Button state is controlled by cycle logic (once per cycle)
+        // Just refresh the state to respect current cycle restrictions
+        if (stashBuilding.el._updateWaveButtonState) {
+          stashBuilding.el._updateWaveButtonState();
+        }
+        
+        if (LOGGER_DEV) console.log(`[Wave] Updated button to "Ready for Wave ${nextWave}"`);;
+      }
+      eventBus.emit(GameEvents.WAVE_COMPLETE, { waveNumber, stats });
+    },
+  });
+  debug('[Zombs] Wave system initialized (V2)');
 
   // Initialize Combat System
   Combat = initCombat({
@@ -812,26 +1213,135 @@ window.addEventListener('DOMContentLoaded', () => {
       guardCall(ZombieSystem, 'updateZombieHealthBar', eid);
     },
     onZombieKilled: (eid) => {
+      if (LOGGER_DEV) console.log(`[Combat] Zombie ${eid} killed!`);
+      eventBus.emit(GameEvents.ZOMBIE_DEATH, { eid });
+      // Notify wave system (V2)
+      if (WaveSystem) {
+        guardCall(WaveSystem, 'onZombieDeath', eid);
+      }
       // Remove zombie from game
       guardCall(ZombieSystem, 'removeZombie', eid);
       // Rebuild collision hash
       rebuildCollisionHash();
     },
   });
-  // Initialize Tower Targeting System
-  const TowerTargeting = initTowerTargeting({
-    getAllZombies: () => {
-      // Get all zombie entity IDs from ECS
-      const zombies = [];
-      if (Has.Type) {
-        for (const eid of Has.Type) {
-          const kind = TypeKind.get(eid);
-          if (kind === 'zombie') {
-            zombies.push(eid);
-          }
+  
+  // Initialize Weapon Arc Indicator (visual debug for sweep attacks)
+  const WeaponArcIndicator = initWeaponArcIndicator({
+    playerEl: player,
+    gameMap,
+    tileSizeRef: () => tileSize,
+    getMode: () => mode,
+    getFacingAngleDeg: () => Hands ? Hands.getFacingAngleDeg() : -90,
+    getCurrentWeapon: () => {
+      const tier = HandInv ? HandInv.getSelectedTier() : 1;
+      // Detect weapon type from selected inventory slot
+      const slots = HandInv ? HandInv.getSlots() : [];
+      const currentIndex = HandInv ? HandInv.getSelectedIndex() : 0;
+      const selectedSlot = slots[currentIndex] || 'pickaxe_t1';
+      const weaponType = selectedSlot ? selectedSlot.split('_')[0] : 'pickaxe';
+      return { type: weaponType, tier };
+    },
+    getSwingState: () => Harvesting ? Harvesting.getSwingState() : { isSwinging: false, swingPhase: 'idle', swingProgress: 0, swingBaseDeg: -90 },
+  });
+  
+  // Initialize Arrow Projectile System
+  const ArrowProjectile = initArrowProjectile({
+    gameMap,
+    playerWorldXRef: () => playerWorldX,
+    playerWorldYRef: () => playerWorldY,
+    tileSizeRef: () => tileSize,
+    queryNearby: (x, y, radius) => queryColliders(x, y, radius),
+    getAllZombies: () => ZombieSystem ? ZombieSystem.getZombies() : [],
+    updateZombieHealthBar: (eid) => {
+      if (ZombieSystem) {
+        guardCall(ZombieSystem, 'updateZombieHealthBar', eid);
+      }
+    },
+    onZombieDamaged: (eid, damage, newHealth) => {
+      // Handle zombie death if health reaches 0
+      if (newHealth <= 0 && ZombieSystem) {
+        guardCall(ZombieSystem, 'removeZombie', eid);
+      }
+    },
+  });
+
+  // Initialize Bomb Projectile System
+  const BombProjectile = initBombProjectile({
+    gameMap,
+    playerWorldXRef: () => playerWorldX,
+    playerWorldYRef: () => playerWorldY,
+    tileSizeRef: () => tileSize,
+    queryNearby: (x, y, radius) => queryColliders(x, y, radius),
+    getAllZombies: () => ZombieSystem ? ZombieSystem.getZombies() : [],
+    damageZombie: (eid, damage) => {
+      if (ZombieSystem) {
+        const currentHealth = ZombieHealth.get(eid);
+        const newHealth = currentHealth - damage;
+        ZombieHealth.set(eid, Math.max(0, newHealth));
+        guardCall(ZombieSystem, 'updateZombieHealthBar', eid);
+        if (newHealth <= 0) {
+          guardCall(ZombieSystem, 'removeZombie', eid);
         }
       }
-      return zombies;
+    },
+    TypeKind,
+    PositionX,
+    PositionY,
+    ColliderCoreR
+  });
+  
+  // Initialize Death/Respawn System
+  const DeathRespawnSystem = initDeathRespawnSystem({
+    playerEl: player,
+    handsEl: Hands ? Hands.getElement() : null,
+    getPlayerHealth: () => playerHealth,
+    setPlayerHealth: (val) => {
+      playerHealth = val;
+      // Update health bars
+      const healthPct = (playerHealth / playerMaxHealth) * 100;
+      const healthbarFill = document.getElementById('healthbar-fill');
+      if (healthbarFill) healthbarFill.style.width = `${healthPct}%`;
+      const playerHealthbarFill = document.getElementById('player-healthbar-fill');
+      if (playerHealthbarFill) playerHealthbarFill.style.width = `${healthPct}%`;
+    },
+    getMaxPlayerHealth: () => playerMaxHealth,
+    getStashPosition: () => {
+      const stashBuilding = buildings.find(b => b.type === 'stash');
+      return stashBuilding ? { x: stashBuilding.x, y: stashBuilding.y } : null;
+    },
+    getOriginalSpawnPosition: () => {
+      // Original spawn: 10 tiles from bottom-left corner
+      return {
+        x: 10 * tileSize,
+        y: CONST.WORLD_ROWS * tileSize - 10 * tileSize
+      };
+    },
+    setPlayerPosition: (x, y) => {
+      playerWorldX = x;
+      playerWorldY = y;
+    },
+    tileSize,
+    worldW: CONST.WORLD_COLS * tileSize,
+    worldH: CONST.WORLD_ROWS * tileSize,
+    onPlayerDeath: () => {
+      // Kill all player-targeting zombies when player dies
+      if (ZombieSystem && ZombieSystem.killPlayerTargetingZombies) {
+        ZombieSystem.killPlayerTargetingZombies();
+      }
+      // Clear wave system timeouts to prevent memory leaks
+      if (WaveSystem && WaveSystem.reset) {
+        WaveSystem.reset();
+      }
+    },
+  });
+  debug('[Zombs] Death/Respawn system initialized');
+  
+  // Initialize Tower Targeting System (Rewritten) with Enhanced ECS
+  const TowerTargeting = initTowerTargeting({
+    getAllZombies: () => {
+      // Use enhanced ECS query system for better performance
+      return ecsManager.getAllZombies();
     },
     getZombiePosition: (eid) => {
       const x = PositionX.get(eid);
@@ -841,8 +1351,914 @@ window.addEventListener('DOMContentLoaded', () => {
     getZombieHealth: (eid) => {
       return ZombieHealth.get(eid) || 0;
     },
+    getTowerRange: (towerEid, towerKind) => {
+      // Get tower's tier (default to 1 if not set)
+      const tier = BuildingTier.get(towerEid) || 1;
+      // Get tier stats which includes range
+      const tierStats = getBuildingTierStats(towerKind, tier);
+      return tierStats ? tierStats.range : 300; // Fallback to 300px
+    },
   });
-  console.log('[Tower] Tower targeting system initialized');
+  debug('[Tower] Tower targeting system initialized');
+  if (LOGGER_DEV) console.log('[Tower] Targeting system initialized');
+
+  // Initialize Tower Combat System
+  const TowerCombat = initTowerCombat({
+    entitiesEl,
+    getTowerTarget: (towerEid) => {
+      return guardCall(TowerTargeting, 'getTowerTarget', towerEid) || null;
+    },
+    getZombiePosition: (eid) => {
+      const x = PositionX.get(eid);
+      const y = PositionY.get(eid);
+      return (typeof x === 'number' && typeof y === 'number') ? { x, y } : null;
+    },
+    getZombieHealth: (eid) => {
+      return ZombieHealth.get(eid) || 0;
+    },
+    updateZombieHealthBar: (eid) => {
+      guardCall(ZombieSystem, 'updateZombieHealthBar', eid);
+    },
+    getAllZombies: () => {
+      return guardCall(ZombieSystem, 'getZombies') || [];
+    },
+    getZombieVelocity: (eid) => {
+      const vx = ZombieVelocityX.get(eid) || 0;
+      const vy = ZombieVelocityY.get(eid) || 0;
+      return { vx, vy };
+    },
+    queryNearby: (x, y, radius) => {
+      return queryColliders(x, y, radius);
+    },
+    setTowerFiring: (towerEid, isFiring) => {
+      // Notify targeting system of firing state for rotation speed control
+      guardCall(TowerTargeting, 'setTowerFiring', towerEid, isFiring);
+    },
+    setTowerAimPosition: (towerEid, aimPos) => {
+      // Pass predicted aim position to targeting system for accurate head rotation
+      guardCall(TowerTargeting, 'setTowerAimPosition', towerEid, aimPos);
+    },
+    onZombieKilled: (eid) => {
+      // Notify wave system (V2)
+      if (WaveSystem) {
+        guardCall(WaveSystem, 'onZombieDeath', eid);
+      }
+      guardCall(ZombieSystem, 'removeZombie', eid);
+      rebuildCollisionHash();
+    },
+  });
+  debug('[Tower] Tower combat system initialized');
+
+  // Initialize Tower Range Indicator System
+  const TowerRangeIndicator = initTowerRangeIndicator({
+    gameMap,
+    getWorldX: () => worldX,
+    getWorldY: () => worldY,
+    getTileSize: () => tileSize,
+    getPlayerPosition: () => ({ x: playerWorldX, y: playerWorldY }),
+  });
+  debug('[Tower] Tower range indicator initialized');
+
+  // Initialize Building Health System
+  const BuildingHealthSys = initBuildingHealth();
+  debug('[BuildingHealth] Building health system initialized');
+
+  // Initialize Building Upgrade System
+  const BuildingUpgradeSys = initBuildingUpgrade({
+    onStashUpgrade: (newTier) => {
+      // Update building limits when stash is upgraded
+      BuildingLimits.setStashTier(newTier);
+      updateAllBuildCounters();
+    },
+    updateBuildingVisuals: (eid, kind, tier) => {
+      // Update building sprites to new tier
+      const el = SpriteEl.get(eid);
+      if (!el) {
+        console.error(`[Upgrade] No element found for eid ${eid}`);
+        return;
+      }
+      
+      // Update data-tier attribute for CSS tier-specific animations (e.g., gold mine spin speed)
+      el.setAttribute('data-tier', tier);
+      
+      if (LOGGER_DEV) console.log(`[Upgrade] Updating visuals for ${kind} to tier ${tier}, element:`, el);
+      
+      // Update base asset (class is .sprite-base, not .entity-base)
+      const baseAsset = getBuildingAssetPath(kind, 'base', tier);
+      if (LOGGER_DEV) console.log(`[Upgrade] Base asset path: ${baseAsset}`);
+      if (baseAsset) {
+        const baseEl = el.querySelector('.sprite-base');
+        if (LOGGER_DEV) console.log(`[Upgrade] Base element:`, baseEl);
+        if (baseEl) {
+          // Complex building with child sprite layers (towers, mines, stash)
+          baseEl.style.backgroundImage = `url('${baseAsset}')`;
+          if (LOGGER_DEV) console.log(`[Upgrade] Updated base: ${baseAsset}`);
+        } else {
+          // Simple building with direct background (wall, door, slowtrap)
+          if (LOGGER_DEV) console.log(`[Upgrade] No .sprite-base found, updating element directly`);
+          el.style.backgroundImage = `url('${baseAsset}')`;
+          if (LOGGER_DEV) console.log(`[Upgrade] Updated element background: ${baseAsset}`);
+        }
+      } else {
+        console.warn(`[Upgrade] No base asset path for ${kind} tier ${tier}`);
+      }
+      
+      // Update head asset (for towers and mines) - class is .sprite-head
+      const headAsset = getBuildingAssetPath(kind, 'head', tier);
+      if (headAsset) {
+        const headEl = el.querySelector('.sprite-head');
+        if (headEl) {
+          headEl.style.backgroundImage = `url('${headAsset}')`;
+          if (LOGGER_DEV) console.log(`[Upgrade] Updated head: ${headAsset}`);
+        }
+      }
+      
+      // Update middle asset (for melee tower) - class is .melee-middle
+      const middleAsset = getBuildingAssetPath(kind, 'middle', tier);
+      if (middleAsset) {
+        const middleEl = el.querySelector('.melee-middle');
+        if (middleEl) {
+          middleEl.style.backgroundImage = `url('${middleAsset}')`;
+          if (LOGGER_DEV) console.log(`[Upgrade] Updated middle: ${middleAsset}`);
+        } else {
+          console.warn(`[Upgrade] Middle element not found for ${kind}`);
+        }
+      }
+      
+      // Update tier display in tooltip if visible (tooltip is now in body via _placedTooltip)
+      try {
+        const tooltipEl = el._placedTooltip;
+        if (tooltipEl) {
+          const tipSub = tooltipEl.querySelector('.tip-sub');
+          if (tipSub) {
+            const romanNumerals = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'];
+            tipSub.textContent = `tier ${romanNumerals[tier - 1] || tier} Building`;
+            if (LOGGER_DEV) console.log(`[Upgrade] Updated tooltip tier display to tier ${tier}`);
+          }
+        }
+      } catch (err) {
+        console.warn('[Upgrade] Error updating tooltip:', err);
+      }
+      
+      // Update tooltip stats to reflect new tier (tooltip is now in body via _placedTooltip)
+      try {
+        const tierStats = getBuildingTierStats(kind, tier);
+        const tooltipEl = el._placedTooltip;
+        if (tierStats && tooltipEl) {
+          const labels = tooltipEl.querySelectorAll('.kv-label');
+          for (const label of labels) {
+            if (label.textContent === 'Health:') {
+              const value = label.nextElementSibling;
+              if (value && value.classList.contains('kv-value')) {
+                value.textContent = String(tierStats.health || 150);
+                if (LOGGER_DEV) console.log(`[Upgrade] Updated health stat to ${tierStats.health}`);
+              }
+            }
+            if (label.textContent === 'Damage:' && tierStats.damage) {
+              const value = label.nextElementSibling;
+              if (value && value.classList.contains('kv-value')) {
+                value.textContent = String(tierStats.damage);
+                if (LOGGER_DEV) console.log(`[Upgrade] Updated damage stat to ${tierStats.damage}`);
+              }
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('[Upgrade] Could not update tooltip stats:', e);
+      }
+    },
+    getResources: () => {
+      const parseNum = (el) => {
+        if (!el || !el.textContent) return 0;
+        const txt = el.textContent.replace(/[^0-9]/g, '');
+        return parseInt(txt, 10) || 0;
+      };
+      return {
+        gold: parseNum(valGold),
+        wood: parseNum(valWood),
+        stone: parseNum(valStone),
+      };
+    },
+    deductResources: (costs) => {
+      const parseNum = (el) => {
+        if (!el || !el.textContent) return 0;
+        const txt = el.textContent.replace(/[^0-9]/g, '');
+        return parseInt(txt, 10) || 0;
+      };
+      const setNum = (el, n) => {
+        if (el) el.textContent = n.toLocaleString('en-US');
+      };
+      
+      if (costs.gold) {
+        const gold = parseNum(valGold) - costs.gold;
+        setNum(valGold, Math.max(0, gold));
+      }
+      if (costs.wood) {
+        const wood = parseNum(valWood) - costs.wood;
+        setNum(valWood, Math.max(0, wood));
+      }
+      if (costs.stone) {
+        const stone = parseNum(valStone) - costs.stone;
+        setNum(valStone, Math.max(0, stone));
+      }
+    },
+    getBuildings: () => buildings,
+  });
+  debug('[BuildingUpgrade] Building upgrade system initialized');
+  
+  // Initialize Resource Generation System
+  const ResourceGeneration = initResourceGeneration({
+    onResourceGenerated: (buildingEid, resourceType, amount) => {
+      // Add resources to player inventory
+      console.log(`[ResourceGen] Generated ${amount} ${resourceType} from building ${buildingEid}`);
+      if (resourceType === 'gold') {
+        const oldGold = resources.gold;
+        resources.gold += amount;
+        console.log(`[ResourceGen] Gold: ${oldGold} -> ${resources.gold}`);
+        eventBus.emit(GameEvents.RESOURCE_CHANGE, { resources: { gold: resources.gold } });
+      } else if (resourceType === 'wood') {
+        resources.wood += amount;
+        eventBus.emit(GameEvents.RESOURCE_CHANGE, { resources: { wood: resources.wood } });
+      } else if (resourceType === 'stone') {
+        resources.stone += amount;
+        eventBus.emit(GameEvents.RESOURCE_CHANGE, { resources: { stone: resources.stone } });
+      }
+    },
+    queryNearby: (x, y, radius) => {
+      // Use existing spatial query system
+      return ecsManager.queryNearby(x, y, radius);
+    },
+    onHarvest: (harvesterEid, nodeEid, nodeKind, yieldAmount) => {
+      // Use existing harvesting system to process the harvest
+      if (Harvesting && typeof Harvesting.onHarvesterCollect === 'function') {
+        Harvesting.onHarvesterCollect(harvesterEid, nodeEid, nodeKind, yieldAmount);
+      }
+    },
+  });
+  debug('[ResourceGeneration] Resource generation system initialized');
+  
+  // Initialize Canvas Tooltip System (replaces DOM tooltips)
+  const CanvasTooltipSystem = createCanvasTooltipSystem({
+    getBuildingHealth: (eid) => {
+      const current = BuildingHealth.get(eid);
+      const max = BuildingMaxHealth.get(eid);
+      return (current !== undefined && max !== undefined) ? { current, max } : null;
+    },
+    getBuildingTier: (eid) => BuildingTier.get(eid) || 1,
+    getStashTier: () => {
+      return BuildingUpgradeSys && BuildingUpgradeSys.getStashTier ? BuildingUpgradeSys.getStashTier() : 1;
+    },
+    getGoldMineRate: (tier) => {
+      // Get gold per second for a gold mine at given tier
+      const tierStats = getBuildingTierStats('goldmine', tier);
+      return tierStats?.goldPerSecond || 4;
+    },
+    getTileSize: () => tileSize,
+    canAfford: (costs) => {
+      return Object.entries(costs).every(([type, amount]) => 
+        (resources[type] || 0) >= amount
+      );
+    },
+    getWaveState: () => {
+      return WaveSystem && WaveSystem.getState ? WaveSystem.getState() : null;
+    },
+    getDayNumber: () => {
+      return DayNightSystem && DayNightSystem.getDayNumber ? DayNightSystem.getDayNumber() : 1;
+    },
+    getPlayerPosition: () => ({ x: playerWorldX, y: playerWorldY }),
+    hideTowerRangeIndicator: () => {
+      if (TowerRangeIndicator && TowerRangeIndicator.hideRange) {
+        TowerRangeIndicator.hideRange();
+      }
+    },
+    getTowerStats: (eid, kind) => {
+      // Get tier-specific stats for towers
+      const tier = BuildingTier.get(eid) || 1;
+      const tierStats = getBuildingTierStats(kind, tier);
+      if (!tierStats) return null;
+      
+      return {
+        range: tierStats.range || 0,
+        damage: tierStats.damage || 0,
+        attackSpeed: tierStats.fireRate || 1000, // fireRate is the cooldown in ms
+        aoeRadius: tierStats.aoeRadius,
+        aoeDamage: tierStats.aoeDamage,
+      };
+    },
+  });
+  
+  // Crafting Menu - Track owned weapon tiers
+  const playerWeapons = {
+    pickaxe: 1, // Start with tier 1 pickaxe
+    spear: 0,
+    bow: 0,
+    bomb: 0
+  };
+  
+  // Weapon costs per tier (from WEAPON_STATS.txt)
+  const weaponCosts = {
+    pickaxe: [
+      { gold: 0 },                              // Tier 1 (free/starter)
+      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
+      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
+      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
+      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
+      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
+      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
+      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
+    ],
+    spear: [
+      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
+      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
+      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
+      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
+      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
+      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
+      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
+      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
+    ],
+    bow: [
+      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
+      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
+      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
+      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
+      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
+      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
+      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
+      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
+    ],
+    bomb: [
+      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
+      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
+      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
+      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
+      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
+      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
+      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
+      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
+    ]
+  };
+  
+  // Crafting Menu
+  let craftingMenuEl = document.getElementById('crafting-menu');
+  if (!craftingMenuEl) {
+    craftingMenuEl = document.createElement('div');
+    craftingMenuEl.id = 'crafting-menu';
+    craftingMenuEl.style.display = 'none';
+    craftingMenuEl.style.position = 'fixed';
+    craftingMenuEl.style.left = '50%';
+    craftingMenuEl.style.top = '50%';
+    craftingMenuEl.style.transform = 'translate(-50%, -50%)';
+    craftingMenuEl.style.width = '500px';
+    craftingMenuEl.style.height = '700px';
+    craftingMenuEl.style.backgroundColor = 'rgba(0, 0, 0, 0.85)';
+    craftingMenuEl.style.borderRadius = '8px';
+    craftingMenuEl.style.border = '2px solid rgba(255, 255, 255, 0.2)';
+    craftingMenuEl.style.boxShadow = '0 8px 32px rgba(0, 0, 0, 0.5)';
+    craftingMenuEl.style.zIndex = '1000';
+    craftingMenuEl.style.padding = '20px';
+    craftingMenuEl.style.color = '#fff';
+    craftingMenuEl.style.fontFamily = 'sans-serif';
+    craftingMenuEl.style.overflow = 'auto';
+    document.body.appendChild(craftingMenuEl);
+  }
+  
+  // Weapon stats data (from WEAPON_STATS.txt)
+  const weaponStats = {
+    pickaxe: {
+      attackSpeed: [300, 300, 285, 250, 200, 200, 200, 165],
+      damage: [20, 20, 20, 20, 20, 20, 20, 20],
+      harvestCount: [1, 2, 4, 6, 9, 10, 16, 24]
+    },
+    spear: {
+      attackSpeed: [250, 250, 250, 250, 250, 250, 250, 250],
+      damage: [30, 80, 120, 300, 2000, 8000, 10000, 20000]
+    },
+    bow: {
+      attackSpeed: [500, 500, 500, 500, 500, 500, 500, 500],
+      damage: [20, 40, 100, 300, 2400, 10000, 14000, 20000],
+      chargeTime: 150
+    },
+    bomb: {
+      attackSpeed: [500, 500, 500, 500, 500, 500, 500, 500],
+      damage: [10, 30, 80, 150, 1200, 6000, 9000, 12000],
+      aoeRadius: 50
+    }
+  };
+  
+  function renderCraftingMenu() {
+    const weapons = [
+      { id: 'pickaxe', name: 'Pickaxe', desc: 'Harvests stone and wood' },
+      { id: 'spear', name: 'Spear', desc: 'Fast melee weapon' },
+      { id: 'bow', name: 'Bow', desc: 'Ranged weapon' },
+      { id: 'bomb', name: 'Bomb', desc: 'AOE ranged weapon' }
+    ];
+    
+    let html = '<h2 style="margin: 0 0 20px 0; text-align: center; font-size: 24px;">Crafting Menu</h2>';
+    html += '<div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 60px;">';
+    
+    weapons.forEach(weapon => {
+      const currentTier = playerWeapons[weapon.id];
+      const nextTier = currentTier + 1;
+      const maxTier = 8;
+      const stashTier = BuildingUpgradeSys && BuildingUpgradeSys.getStashTier ? BuildingUpgradeSys.getStashTier() : 1;
+      
+      const isMaxed = currentTier >= maxTier;
+      const isStashGated = nextTier > stashTier;
+      const canBuy = (currentTier === 0 || currentTier < maxTier) && !isStashGated;
+      
+      const tierToBuy = currentTier === 0 ? 1 : nextTier;
+      const cost = canBuy ? weaponCosts[weapon.id][tierToBuy - 1] : null;
+      const canAfford = cost && 
+        resources.gold >= cost.gold &&
+        resources.wood >= (cost.wood || 0) &&
+        resources.stone >= (cost.stone || 0);
+      
+      // Show the icon for the tier that will be purchased/upgraded to
+      const iconTier = isMaxed ? currentTier : tierToBuy;
+      const iconPath = `assets/ui/inventory/inventory-${weapon.id}-t${iconTier}.svg`;
+      
+      // Get stats for the displayed tier
+      const stats = weaponStats[weapon.id];
+      const tierIndex = iconTier - 1;
+      const attackSpeed = stats.attackSpeed[tierIndex];
+      const damage = stats.damage[tierIndex];
+      const attacksPerSec = (1000 / attackSpeed).toFixed(1);
+      
+      // Build stats text
+      let statsText = `<div style="font-size: 11px; color: #bbb; margin-top: 4px; line-height: 1.4;">`;
+      statsText += `Damage: ${damage} | Speed: ${attacksPerSec}/s`;
+      if (weapon.id === 'pickaxe') {
+        statsText += ` | Harvest: ${stats.harvestCount[tierIndex]}`;
+      } else if (weapon.id === 'bow') {
+        statsText += ` | Charge: ${stats.chargeTime}ms`;
+      } else if (weapon.id === 'bomb') {
+        statsText += ` | AOE: ${stats.aoeRadius}px`;
+      }
+      statsText += `</div>`;
+      
+      html += `
+        <div style="
+          display: flex;
+          align-items: center;
+          background: rgba(255, 255, 255, 0.05);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          border-radius: 6px;
+          padding: 12px;
+          gap: 12px;
+        ">
+          <img src="${iconPath}" style="width: 48px; height: 48px; flex-shrink: 0;" />
+          <div style="flex: 1;">
+            <div style="font-weight: bold; font-size: 16px;">${weapon.name} <span style="color: #FFD700; font-size: 14px;">Tier ${iconTier}</span></div>
+            <div style="font-size: 12px; color: #aaa;">${weapon.desc}</div>
+            <div style="font-size: 13px; margin-top: 2px;">
+              ${currentTier > 0 ? `Current: Tier ${currentTier}` : 'Not owned'}
+            </div>
+            ${statsText}
+          </div>
+          <button 
+            class="craft-btn" 
+            data-weapon="${weapon.id}"
+            style="
+              padding: 10px 20px;
+              background: ${isMaxed ? '#666' : (isStashGated ? '#666' : (canAfford ? '#4CAF50' : '#888'))};
+              border: none;
+              border-radius: 4px;
+              color: white;
+              font-size: 14px;
+              font-weight: bold;
+              cursor: ${isMaxed || isStashGated || !canAfford ? 'not-allowed' : 'pointer'};
+              min-width: 100px;
+            "
+            ${isMaxed || isStashGated || !canAfford ? 'disabled' : ''}
+          >
+            ${isMaxed ? 'MAX TIER' : (isStashGated ? `Need Stash<br>Tier ${nextTier}` : (currentTier === 0 ? `Buy T1<br>${cost.gold} Gold${cost.wood ? `<br>${cost.wood} Wood, ${cost.stone} Stone` : ''}` : `Upgrade T${nextTier}<br>${cost.gold} Gold${cost.wood ? `<br>${cost.wood} Wood, ${cost.stone} Stone` : ''}`))}
+          </button>
+        </div>
+      `;
+    });
+    
+    html += '</div>';
+    html += `
+      <button id="close-crafting-menu" style="
+        position: absolute;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 12px 32px;
+        background: #E57373;
+        border: none;
+        border-radius: 6px;
+        color: white;
+        font-size: 16px;
+        font-weight: bold;
+        cursor: pointer;
+      ">Close</button>
+    `;
+    
+    craftingMenuEl.innerHTML = html;
+    
+    // Attach event listeners
+    const closeBtn = document.getElementById('close-crafting-menu');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        craftingMenuEl.style.display = 'none';
+      });
+    }
+    
+    // Craft button handlers
+    const craftBtns = craftingMenuEl.querySelectorAll('.craft-btn');
+    craftBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const weaponId = btn.getAttribute('data-weapon');
+        craftWeapon(weaponId);
+      });
+    });
+  }
+  
+  function craftWeapon(weaponId) {
+    const currentTier = playerWeapons[weaponId];
+    const tierToBuy = currentTier === 0 ? 1 : currentTier + 1;
+    
+    if (tierToBuy > 8) {
+      console.log('[Crafting] Already at max tier');
+      return;
+    }
+    
+    const cost = weaponCosts[weaponId][tierToBuy - 1];
+    
+    // Check if player can afford all costs
+    if (resources.gold < cost.gold) {
+      console.log('[Crafting] Not enough gold');
+      return;
+    }
+    if (cost.wood && resources.wood < cost.wood) {
+      console.log('[Crafting] Not enough wood');
+      return;
+    }
+    if (cost.stone && resources.stone < cost.stone) {
+      console.log('[Crafting] Not enough stone');
+      return;
+    }
+    
+    // Deduct costs
+    resources.gold -= cost.gold;
+    eventBus.emit(GameEvents.RESOURCE_SPEND, {
+      resource: 'gold',
+      amount: cost.gold,
+      total: resources.gold,
+      reason: `craft_${weaponId}_t${tierToBuy}`
+    });
+    
+    if (cost.wood) {
+      resources.wood -= cost.wood;
+      eventBus.emit(GameEvents.RESOURCE_SPEND, {
+        resource: 'wood',
+        amount: cost.wood,
+        total: resources.wood,
+        reason: `craft_${weaponId}_t${tierToBuy}`
+      });
+    }
+    
+    if (cost.stone) {
+      resources.stone -= cost.stone;
+      eventBus.emit(GameEvents.RESOURCE_SPEND, {
+        resource: 'stone',
+        amount: cost.stone,
+        total: resources.stone,
+        reason: `craft_${weaponId}_t${tierToBuy}`
+      });
+    }
+    
+    // Upgrade weapon
+    playerWeapons[weaponId] = tierToBuy;
+    console.log(`[Crafting] Crafted ${weaponId} tier ${tierToBuy}`);
+    
+    // Replace old tier in inventory or add new weapon
+    const newItemId = `${weaponId}_t${tierToBuy}`;
+    if (HandInv && HandInv.getSlots) {
+      const slots = HandInv.getSlots();
+      
+      // Find if we already have a lower tier of this weapon
+      let foundOldTier = false;
+      let replacedSlotIndex = -1;
+      for (let i = 0; i < slots.length; i++) {
+        const slotItem = slots[i];
+        if (slotItem && slotItem.startsWith(`${weaponId}_t`)) {
+          // Found an old tier of this weapon, replace it
+          HandInv.setItem(i, newItemId);
+          foundOldTier = true;
+          replacedSlotIndex = i;
+          console.log(`[Crafting] Replaced ${slotItem} with ${newItemId} in slot ${i}`);
+          break;
+        }
+      }
+      
+      // If no old tier found, add as new item
+      if (!foundOldTier && HandInv.addItem) {
+        const added = HandInv.addItem(newItemId);
+        if (added) {
+          console.log(`[Crafting] Added ${newItemId} to inventory`);
+        } else {
+          console.warn(`[Crafting] Failed to add ${newItemId} to inventory (full or invalid)`);
+        }
+      }
+      
+      // If we replaced a weapon in the currently selected slot, update hands immediately
+      if (foundOldTier && replacedSlotIndex !== -1 && HandInv.getSelectedIndex) {
+        const currentSelectedIndex = HandInv.getSelectedIndex();
+        if (replacedSlotIndex === currentSelectedIndex) {
+          console.log(`[Crafting] Upgraded currently held weapon (slot ${currentSelectedIndex}), refreshing hands`);
+          // Re-select the same slot to trigger hands update
+          guardCall(HandInv, 'selectSlot', currentSelectedIndex);
+        }
+      }
+    }
+    
+    // Refresh menu
+    renderCraftingMenu();
+  }
+  
+  function openCraftingMenu(craftingTableEid) {
+    if (craftingMenuEl) {
+      renderCraftingMenu();
+      craftingMenuEl.style.display = 'block';
+      console.log('[Crafting] Opened crafting menu for table', craftingTableEid);
+    }
+  }
+
+  // Handle tooltip button actions
+  function handleTooltipAction(action, kind, eid) {
+    if (action === 'upgrade') {
+      if (BuildingUpgradeSys && BuildingUpgradeSys.upgradeBuilding) {
+        BuildingUpgradeSys.upgradeBuilding(eid, kind);
+        debug('[Tooltip] Upgraded building', kind, eid);
+      }
+    } else if (action === 'crafting') {
+      // Open crafting menu
+      console.log('[Tooltip] Opening crafting menu for crafting table', eid);
+      
+      // Hide tooltip and range indicator
+      if (CanvasTooltipSystem) {
+        CanvasTooltipSystem.hide();
+      }
+      
+      // Show crafting menu
+      openCraftingMenu(eid);
+    } else if (action === 'sell') {
+      try {
+        // Find building and remove it
+        const idx = buildings.findIndex(b => b.eid === eid);
+        if (idx === -1) {
+          console.warn('[Sell] Building not found:', eid);
+          return;
+        }
+        
+        const building = buildings[idx];
+        const costs = BUILD_COSTS[building.type] || {};
+        const refundWood = Math.floor((costs.wood || 0) / 2);
+        const refundStone = Math.floor((costs.stone || 0) / 2);
+        
+        console.log(`[Sell] Selling ${building.type} (eid=${eid})`);
+        
+        // Notify resource generation system
+        if (ResourceGeneration && (building.type === 'goldmine' || building.type === 'harvester')) {
+          ResourceGeneration.onBuildingDestroyed(eid);
+        }
+        
+        // Refund resources with events
+        if (refundWood > 0) {
+          resources.wood += refundWood;
+          eventBus.emit(GameEvents.RESOURCE_GAIN, {
+            resource: 'wood',
+            amount: refundWood,
+            total: resources.wood,
+            source: 'building_sale'
+          });
+        }
+        if (refundStone > 0) {
+          resources.stone += refundStone;
+          eventBus.emit(GameEvents.RESOURCE_GAIN, {
+            resource: 'stone',
+            amount: refundStone,
+            total: resources.stone,
+            source: 'building_sale'
+          });
+        }
+        
+        // === FULL ECS CLEANUP ===
+        
+        // Remove from collision system
+        try {
+          if (typeof removeCollider === 'function') {
+            removeCollider(eid);
+          }
+          if (Has && Has.Collider && Has.Collider.has(eid)) {
+            Has.Collider.delete(eid);
+          }
+          if (ColliderCoreR) ColliderCoreR.delete(eid);
+        } catch (e) {
+          console.warn('[Sell] Error removing collision:', e);
+        }
+        
+        // Remove building components (health, tier, etc.)
+        try {
+          if (Has && Has.Building && Has.Building.has(eid)) {
+            Has.Building.delete(eid);
+          }
+          if (BuildingHealth) BuildingHealth.delete(eid);
+          if (BuildingMaxHealth) BuildingMaxHealth.delete(eid);
+          if (BuildingTier) BuildingTier.delete(eid);
+        } catch (e) {
+          console.warn('[Sell] Error removing building components:', e);
+        }
+        
+        // Remove tower AI components (target, cooldown, etc.)
+        try {
+          if (Has && Has.TowerAI && Has.TowerAI.has(eid)) {
+            Has.TowerAI.delete(eid);
+          }
+          if (typeof TowerTarget !== 'undefined' && TowerTarget) TowerTarget.delete(eid);
+          if (typeof TowerCooldown !== 'undefined' && TowerCooldown) TowerCooldown.delete(eid);
+          if (typeof TowerRange !== 'undefined' && TowerRange) TowerRange.delete(eid);
+          if (typeof TowerDamage !== 'undefined' && TowerDamage) TowerDamage.delete(eid);
+          if (typeof TowerFireRate !== 'undefined' && TowerFireRate) TowerFireRate.delete(eid);
+        } catch (e) {
+          console.warn('[Sell] Error removing tower AI:', e);
+        }
+        
+        // Remove core ECS components
+        try {
+          if (Has && Has.Position && Has.Position.has(eid)) {
+            Has.Position.delete(eid);
+            if (PositionX) PositionX.delete(eid);
+            if (PositionY) PositionY.delete(eid);
+          }
+          
+          if (Has && Has.Sprite && Has.Sprite.has(eid)) {
+            Has.Sprite.delete(eid);
+            if (SpriteEl) SpriteEl.delete(eid);
+            if (SpriteType) SpriteType.delete(eid);
+          }
+          
+          if (Has && Has.Type && Has.Type.has(eid)) {
+            Has.Type.delete(eid);
+            if (TypeKind) TypeKind.delete(eid);
+          }
+        } catch (e) {
+          console.warn('[Sell] Error removing core components:', e);
+        }
+        
+        // Remove from entity grid
+        try {
+          if (entityGrid && typeof entityGrid.removeEntity === 'function') {
+            entityGrid.removeEntity(eid);
+          }
+        } catch (e) {
+          console.warn('[Sell] Error removing from entity grid:', e);
+        }
+        
+        // Remove from DOM
+        try {
+          if (building.el && building.el.parentElement) {
+            building.el.parentElement.removeChild(building.el);
+          }
+        } catch (e) {
+          console.warn('[Sell] Error removing DOM element:', e);
+        }
+        
+        // Remove from buildings array
+        buildings.splice(idx, 1);
+        
+        // Rebuild collision hash
+        try {
+          if (typeof rebuildCollisionHash === 'function') {
+            rebuildCollisionHash();
+          }
+        } catch (e) {
+          console.warn('[Sell] Error rebuilding collision:', e);
+        }
+        
+        // Invalidate ECS caches after removing entity
+        try {
+          if (typeof invalidateECSCaches === 'function') {
+            invalidateECSCaches();
+          }
+        } catch (e) {
+          console.warn('[Sell] Error invalidating caches:', e);
+        }
+        
+        // Hide tooltip
+        CanvasTooltipSystem.hide();
+        
+        console.log(`[Sell] Successfully sold ${building.type} (eid=${eid}) for ${refundWood}w ${refundStone}s`);
+      } catch (err) {
+        console.error('[Sell] Fatal error selling building:', err);
+      }
+    } else if (action === 'wave') {
+      if (WaveSystem && WaveSystem.advanceWave) {
+        const success = WaveSystem.advanceWave();
+        if (success) {
+          debug('[Wave] Wave advanced via tooltip button');
+        }
+      }
+    }
+  }
+  
+  debug('[CanvasTooltip] Canvas tooltip system initialized');
+  
+  // Expose getStashTier globally for placed-tooltips.js (legacy support)
+  window.__getStashTier = () => {
+    try {
+      return BuildingUpgradeSys.getStashTier();
+    } catch {
+      return 1;
+    }
+  };
+  
+  // Expose helper to get building tier from element
+  window.__getBuildingTier = (el) => {
+    if (!el) return 1;
+    for (const [eid, spriteEl] of SpriteEl.entries()) {
+      if (spriteEl === el) {
+        return BuildingTier.get(eid) || 1;
+      }
+    }
+    return 1;
+  };
+  
+  // Expose upgrade system globally for placed-tooltips.js
+  window.__upgradeBuilding = (el) => {
+    if (!el) return false;
+    // Find entity ID from element
+    for (const [eid, spriteEl] of SpriteEl.entries()) {
+      if (spriteEl === el) {
+        const kind = TypeKind.get(eid);
+        if (kind) {
+          return BuildingUpgradeSys.upgradeBuilding(eid, kind);
+        }
+      }
+    }
+    return false;
+  };
+
+  // Expose Wave System V2 debug commands
+  window.debugWaves = {
+    getState: () => WaveSystem?.getState(),
+    getDayNightState: () => DayNightSystem?.getState(),
+    forceComplete: () => WaveSystem?.forceCompleteWave(),
+    reset: () => WaveSystem?.reset(),
+    isNight: () => DayNightSystem?.isNight(),
+    isDay: () => DayNightSystem?.isDay(),
+    getDayNumber: () => DayNightSystem?.getDayNumber(),
+  };
+  debug('[Debug] Wave system commands exposed via window.debugWaves');
+
+  // Admin tools: delete mode
+  const Admin = initAdminTools({
+    gameMap,
+    btnDelete,
+    buildings,
+    Has, PositionX, PositionY, SpriteEl, ColliderCoreR, TypeKind,
+    getGameStarted: () => gameStarted,
+    getWorldX: () => worldX,
+    getWorldY: () => worldY,
+    removeFromGrid: (eid) => { ensureEntityGrid(); if (entityGrid && typeof entityGrid.removeEntity === 'function') guardCall(entityGrid, 'removeEntity', eid); },
+    towerTargeting: TowerTargeting,
+  });
+  AdminRef = Admin;
+  Admin.wire();
+  events.on(window, 'keyup', (e) => {
+    // Don't process input if game hasn't started (landing screen is active)
+    if (!gameStarted) return;
+
+    const key = (e.key || '').toLowerCase();
+    const hadInput = (keys.w || keys.a || keys.s || keys.d);
+    if (key === 'w') keys.w = false;
+    if (key === 'a') keys.a = false;
+    if (key === 's') keys.s = false;
+    if (key === 'd') keys.d = false;
+    recomputeInputDir();
+    const anyNow = (keys.w || keys.a || keys.s || keys.d);
+    if (!anyNow && hadInput) {
+      glideActive = true;
+      glideEndTime = performance.now() + CONST.GLIDE_DURATION_MS;
+      glideStartSpeedPps = baseSpeedPps * CONST.GLIDE_START_MULT;
+    }
+  });
+
+  // Expose tower targeting debug helpers in dev builds
+  try {
+    Object.assign(window, {
+      TowerTargeting,
+      TowerHeadEl,
+      TowerTargetEid,
+      TowerTargetX,
+      TowerTargetY,
+    });
+  } catch (err) {
+    warn('[Tower] Failed to expose tower debug globals:', err);
+  }
 
   // UI Layout module
   const UI = initUILayout({
@@ -885,9 +2301,9 @@ window.addEventListener('DOMContentLoaded', () => {
   function evaluateFootprintAt(kind, snapX, snapY, tilesW, tilesH, footW, footH) {
     const ctx = {
       WORLD_COLS: CONST.WORLD_COLS, WORLD_ROWS: CONST.WORLD_ROWS, tileSize: placementGridSize,
-      PLAYER_PLACE_MAX_TILES: 12,
+      PLAYER_PLACE_MAX_TILES: 20, // Increased from 12 to allow edge building
       STASH_PLACE_MAX_TILES: 18,
-      NO_BUILD_MARGIN_TILES: 4,
+      // NO_BUILD_MARGIN_TILES removed - buildings can now be placed right up to OOB edge
       playerWorldX, playerWorldY,
       buildings, entityGrid,
       getGridSizeForType,
@@ -924,13 +2340,13 @@ window.addEventListener('DOMContentLoaded', () => {
       // Stash uses simple background image
       const a = getBuildAssetsForKind(kind) || {};
       const url = a.primary || a.fallback || '';
-      console.log(`[Build] Stash asset URL: ${url}`);
+      debug(`[Build] Stash asset URL: ${url}`);
       if (url) {
         el.style.backgroundImage = `url('${url}')`;
         el.style.backgroundRepeat = 'no-repeat';
         el.style.backgroundPosition = 'center center';
         el.style.backgroundSize = 'cover';
-        console.log(`[Build] Stash background set: ${el.style.backgroundImage}`);
+        debug(`[Build] Stash background set: ${el.style.backgroundImage}`);
       }
     } else if (kind === 'goldmine') {
       guard(() => composeGoldmine(el), 'compose:goldmine');
@@ -978,35 +2394,111 @@ window.addEventListener('DOMContentLoaded', () => {
     Has.Type.add(eid);
     TypeKind.set(eid, kind);
     
-    // Add hard collision for all buildings EXCEPT doors (doors are passable by player only)
-    if (kind !== 'door') {
-      Has.Collider.add(eid);
-      // Use half the building's diagonal as collision radius for tight but fair collision
-      const collisionRadius = Math.sqrt(qw * qw + qh * qh) * 0.35; // 35% of diagonal for tighter fit
-      ColliderCoreR.set(eid, collisionRadius);
-      console.log(`[Build] Added collision to ${kind} (eid=${eid}, radius=${collisionRadius.toFixed(1)})`);
-    } else {
-      console.log(`[Build] Skipped collision for door (eid=${eid}) - passable by player`);
+    // Add Building tag for resource generation and other systems
+    Has.Building.add(eid);
+    
+    // Add collision for all buildings (including doors)
+    // Doors have collision for zombies, but player collision code allows 100% penetration for doors
+    Has.Collider.add(eid);
+    // Use half the building's diagonal as collision radius for tight but fair collision
+    const collisionRadius = Math.sqrt(qw * qw + qh * qh) * 0.35; // 35% of diagonal for tighter fit
+    ColliderCoreR.set(eid, collisionRadius);
+    upsertCollider(eid, { eid, x: cx, y: cy, r: collisionRadius, kind });
+    debug(`[Build] Added collision to ${kind} (eid=${eid}, radius=${collisionRadius.toFixed(1)}${kind === 'door' ? ', passable by player only' : ''})`);
+
+    
+    const buildingRecord = { type: kind, x: cx, y: cy, eid, el, yaw: yawDeg };
+    buildings.push(buildingRecord);
+    eventBus.emit(GameEvents.BUILDING_PLACE, { eid, kind, x: cx, y: cy });
+    
+    // Notify resource generation system
+    if (ResourceGeneration && (kind === 'goldmine' || kind === 'harvester')) {
+      ResourceGeneration.onBuildingPlaced(eid);
     }
     
-    buildings.push({ type: kind, x: cx, y: cy, eid, el, yaw: yawDeg });
+    // Add click handler to show tooltip
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return; // Only left click
+      e.stopPropagation();
+      e.preventDefault();
+      
+      // Hide old DOM-based tower range indicator if it's visible
+      if (TowerRangeIndicator && TowerRangeIndicator.hideRange) {
+        TowerRangeIndicator.hideRange();
+      }
+      
+      // Always show the tooltip (even if one is already open)
+      CanvasTooltipSystem.show(cx, cy, kind, eid);
+      debug('[Tooltip] Showing tooltip for', kind, 'eid:', eid);
+    });
+    
     // Register into occupancy grid so future placements can't overlap
     ensureEntityGrid();
     guardCall(entityGrid, 'updateEntityByXY', eid, cx, cy, sz);
     
-    // Add to collision spatial hash if it has collision
-    if (kind !== 'door' && collisionHash) {
-      collisionHash.insert({ eid, x: cx, y: cy });
-      console.log(`[Build] Added ${kind} to collision hash at (${cx.toFixed(1)}, ${cy.toFixed(1)})`);
-    }
-
+    // Initialize building health
+    guardCall(BuildingHealthSys, 'initializeBuildingHealth', eid, kind);
+    
+    // Initialize building tier
+    BuildingTier.set(eid, 1);
+    
+    // Set data-tier attribute for CSS tier-specific animations
+    el.setAttribute('data-tier', '1');
+    
+    // Store building rotation (yaw) for directional attacks
+    BuildingYaw.set(eid, yawDeg || 0);
+    
     // Register towers for targeting
-    if (['cannon', 'arrow'].includes(kind)) {
-      const headEl = el.querySelector('.tower-head, .head');
+    if (['cannon', 'arrow', 'mage', 'bomb', 'melee'].includes(kind)) {
+      // For melee, specifically select .melee-head-wrap (NOT .melee-middle-wrap!)
+      let headEl = null;
+      if (kind === 'melee') {
+        headEl = el.querySelector('.head-wrap.melee-head-wrap');
+      } else {
+        headEl = el.querySelector('.head-wrap.arrow-head-wrap, .head-wrap.cannon-head-wrap, .head-wrap.mage-head-wrap, .head-wrap.bomb-head-wrap, .head-wrap, .sprite-head, .tower-head, .head');
+      }
+      if (LOGGER_DEV) console.log('[Tower] Attempt register', { eid, kind, headElClass: headEl && headEl.className });
       if (headEl) {
         guardCall(TowerTargeting, 'registerTower', eid, kind, headEl);
+        if (LOGGER_DEV) console.log('[Tower] Registered via app.js', { eid, kind });
+      } else {
+        console.warn('[Tower] No headEl found for', { eid, kind, el });
+      }
+      
+      // Store middle and head elements for melee towers
+      if (kind === 'melee') {
+        const middleEl = el.querySelector('.melee-middle-wrap');
+        const headEl = el.querySelector('.head-wrap.melee-head-wrap');
+        if (LOGGER_DEV) console.log('[Tower] Melee tower placement - searching for elements', { eid, el, middleEl, headEl, hasTowerCombat: !!TowerCombat });
+        
+        if (middleEl && TowerCombat && TowerCombat.MeleeTowerMiddleEl) {
+          TowerCombat.MeleeTowerMiddleEl.set(eid, middleEl);
+          if (LOGGER_DEV) console.log('[Tower] ✓ Stored middle element for melee tower', eid, middleEl);
+          // Log computed styles to verify positioning
+          const styles = window.getComputedStyle(middleEl);
+          if (LOGGER_DEV) console.log('[Tower] Middle element styles:', {
+            position: styles.position,
+            left: styles.left,
+            top: styles.top,
+            transform: styles.transform,
+            width: styles.width,
+            height: styles.height,
+          });
+        } else {
+          console.error('[Tower] ✗ Failed to store middle element', { eid, middleEl, TowerCombat: !!TowerCombat, hasMap: !!(TowerCombat && TowerCombat.MeleeTowerMiddleEl) });
+        }
+        
+        if (headEl && TowerCombat && TowerCombat.MeleeTowerHeadEl) {
+          TowerCombat.MeleeTowerHeadEl.set(eid, headEl);
+          if (LOGGER_DEV) console.log('[Tower] ✓ Stored head element for melee tower', eid, headEl);
+        } else {
+          console.error('[Tower] ✗ Failed to store head element', { eid, headEl, TowerCombat: !!TowerCombat, hasMap: !!(TowerCombat && TowerCombat.MeleeTowerHeadEl) });
+        }
       }
     }
+    
+    // Invalidate query caches after creating building entity
+    invalidateECSCaches();
   }
 
   // Build Controller
@@ -1022,16 +2514,26 @@ window.addEventListener('DOMContentLoaded', () => {
       const ctx = { tileSize: placementGridSize, buildings, getGridSizeForType };
       return BP_adjustSnapToNeighbors(ctx, kind, snapX, snapY, tilesW, tilesH);
     },
+    canAfford: (kind) => {
+      try { return canAffordBuild(kind); } catch (e) { warn('[Build] canAfford check:', e); return true; }
+    },
+    WORLD_COLS: CONST.WORLD_COLS,
+    WORLD_ROWS: CONST.WORLD_ROWS,
     get worldX() { return worldX; },
     get worldY() { return worldY; },
     onTowerPlaced: (building) => {
       // Register tower with targeting system when placed
-      if (['cannon', 'arrow'].includes(building.type)) {
+      if (['cannon', 'arrow', 'mage', 'bomb'].includes(building.type)) {
         // Find the building entity and register it for targeting
         const buildingData = buildings.find(b => b.type === building.type && b.x === building.x && b.y === building.y);
         if (buildingData && buildingData.el) {
           // Find the head sprite within the building element
-          const headEl = buildingData.el.querySelector('.tower-head, .head');
+          let headEl = null;
+          if (building.type === 'melee') {
+            headEl = buildingData.el.querySelector('.head-wrap.melee-head-wrap');
+          } else {
+            headEl = buildingData.el.querySelector('.head-wrap.arrow-head-wrap, .head-wrap.cannon-head-wrap, .head-wrap, .sprite-head, .tower-head, .head');
+          }
           if (headEl) {
             guardCall(TowerTargeting, 'registerTower', buildingData.eid, building.type, headEl);
           }
@@ -1040,18 +2542,21 @@ window.addEventListener('DOMContentLoaded', () => {
     },
   });
 
+  // Expose BuildCtrl globally for placed-tooltips.js to check placement state
+  window.BuildCtrl = BuildCtrl;
+
   function setMode(next) {
     mode = next === 'build' ? 'build' : 'combat';
   }
 
-  function showHintBanner(msg) { console.warn('[Hint]', msg); }
+  function showHintBanner(msg) { warn('[Hint]', msg); }
 
   // Wire build UI + map interactions
   BuildCtrl.wireBuildMenuInteractions({
     buildMenu,
     modeGetter: () => mode,
     // Route build-menu initiated mode switches through UI.applyMode
-    setMode: (m) => { try { UI.applyMode(m); } catch (e) { console.warn('[Build] setMode:', e); } },
+    setMode: (m) => { try { UI.applyMode(m); } catch (e) { warn('[Build] setMode:', e); } },
     showHintBanner,
     isStashPlaced: () => !!stashPlaced,
     canPlace,
@@ -1063,38 +2568,87 @@ window.addEventListener('DOMContentLoaded', () => {
     isInMenu: (target) => !!(buildMenu && target && buildMenu.contains(target)),
     onTryPlace: (kind, x, y, yawDeg = 0) => {
       let placed = false;
-      try { if (typeof canPlace === 'function' && !canPlace(kind)) { console.warn('Place your Gold Stash first'); return; } } catch (e) { console.warn('[Build] canPlace check:', e); }
+      try { if (typeof canPlace === 'function' && !canPlace(kind)) { warn('Place your Gold Stash first'); return; } } catch (e) { warn('[Build] canPlace check:', e); }
+      
+      // Check building limit
+      if (!BuildingLimits.canPlace(kind)) {
+        const current = BuildingLimits.getCount(kind);
+        const limit = BuildingLimits.getLimit(kind);
+        warn(`[Build] Building limit reached for ${kind}: ${current}/${limit}`);
+        return;
+      }
+      
       if (kind === 'stash') {
         // Enforce only one Gold Stash per world
-        if (stashPlaced) { console.warn('[Build] Only one Gold Stash is allowed.'); return; }
+        if (stashPlaced) { warn('[Build] Only one Gold Stash is allowed.'); return; }
         placeEntity('stash', x, y, yawDeg);
         stashPlaced = true;
-        try { UI.updateBuildMenuGating(); } catch (e) { console.warn('[Build] updateBuildMenuGating:', e); }
+        BuildingLimits.incrementCount('stash');
+        updateBuildCounter('stash');
+        try { UI.updateBuildMenuGating(); } catch (e) { warn('[Build] updateBuildMenuGating:', e); }
         placed = true;
         guardCall(UI, 'updateBuildMenuGating');
+        // Notify wave system that stash is placed
+        if (WaveSystem) {
+          guardCall(WaveSystem, 'onStashPlaced');
+        }
+        // Update minimap to show stash marker
+        guardCall(WT, 'updateMinimapStash', x, y);
+        // Update stash button to show wave 1 is ready (defer to ensure button exists)
+        setTimeout(() => {
+          const stashBuilding = buildings.find(b => b.type === 'stash');
+          if (stashBuilding && stashBuilding.el && stashBuilding.el._waveButton) {
+            const btn = stashBuilding.el._waveButton;
+            btn.textContent = 'Wave 1 at Night';
+            btn.classList.add('disabled');
+          }
+        }, 100);
       } else {
         // Generic cost handling
         const costs = (BUILD_COSTS && BUILD_COSTS[kind]) || null;
-        if (costs) {
-          const canAfford = Object.entries(costs).every(([k, v]) => (resources[k] || 0) >= (v || 0));
-          if (!canAfford) {
-            console.warn('[Build] Not enough resources. Required:', costs);
-            return;
-          }
+        if (costs && !canAffordBuild(kind)) {
+          warn('[Build] Not enough resources. Required:', costs);
+          return;
         }
         placeEntity(kind, x, y, yawDeg);
+        BuildingLimits.incrementCount(kind);
+        updateBuildCounter(kind);
         if (costs) {
           for (const [k, v] of Object.entries(costs)) {
-            resources[k] = Math.max(0, (resources[k] || 0) - (v || 0));
+            const before = resources[k] || 0;
+            resources[k] = Math.max(0, before - (v || 0));
+            const spent = before - resources[k];
+            
+            // Emit resource spend event
+            if (spent > 0) {
+              eventBus.emit(GameEvents.RESOURCE_SPEND, {
+                resource: k,
+                amount: spent,
+                total: resources[k],
+                reason: `building_${kind}`
+              });
+            }
           }
         }
         placed = true;
         // After any successful placement, refresh gating (e.g., disable goldmine after first)
         guardCall(UI, 'updateBuildMenuGating');
       }
-      RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
-      // Remove the ghost immediately after a successful placement
-      if (placed) { guardCall(BuildCtrl, 'cancel'); }
+      // Resource UI updates via events (no manual call needed)
+      // Keep build mode active for continuous placement, unless limit reached
+      if (placed) {
+        // Check if we've hit the building limit for this type
+        const currentCount = BuildingLimits.getCount(kind);
+        const limit = BuildingLimits.getLimit(kind);
+        
+        if (currentCount >= limit) {
+          // Hit the limit - exit build mode
+          guardCall(BuildCtrl, 'cancel');
+        } else {
+          // Still under limit - refresh ghost to allow continuous placement
+          guardCall(BuildCtrl, 'refreshGhostLayout');
+        }
+      }
     },
     onCancel: () => BuildCtrl.cancel()
   });
@@ -1113,8 +2667,10 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // HUD init
-  RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
+  // HUD init - force initial resource display
+  resourceUIManager.updateAll(resources, { force: true, animate: false });
+  resourceUIManager.updateResource('wave', waveLevel, { force: true, animate: false });
+  resourceUIManager.updateResource('days', 1, { force: true, animate: false });
   // Initial UI layout
   UI.updateTimebarSizeAndPos();
   UI.updateResourcePanelSizeAndPos();
@@ -1128,7 +2684,7 @@ window.addEventListener('DOMContentLoaded', () => {
     getGameState: () => snapshotGameState(),
     applyGameState: (snap) => applySnapshot(snap),
     populateSaveSelectCallback: (list) => {
-      console.log(`[Save] ${list.length} saves available`);
+      debug(`[Save] ${list.length} saves available`);
     },
   });
 
@@ -1157,6 +2713,20 @@ window.addEventListener('DOMContentLoaded', () => {
         entitiesEl.appendChild(fragment);
       }
       gameStarted = true;
+      movementFrozenUntil = performance.now() + 1000; // Freeze movement for 1 second
+      BuildingLimits.resetCounts();
+      updateAllBuildCounters();
+      timebarT0 = null;
+      t0 = null;
+      savedTodElapsedMs = null;
+      dayLabelCache = '1';
+      if (valDays) valDays.textContent = '1';
+      
+      // Start resource generation
+      if (ResourceGeneration) {
+        ResourceGeneration.start();
+      }
+      
       // Spawn OOB border trees for collision
       spawnOOBTrees();
       // Ensure tiles and HUD are visible and updated
@@ -1180,7 +2750,9 @@ window.addEventListener('DOMContentLoaded', () => {
       WT.updateTilesPosition();
       if (playerEl) playerEl.style.display = 'block';
       if (btnSettings) btnSettings.style.display = 'block';
-      RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
+      // Update resource UI after loading save
+      resourceUIManager.updateAll(resources, { force: true, animate: false });
+      resourceUIManager.updateResource('wave', waveLevel, { force: true, animate: false });
       // Re-assert mode/UI sync after landing screen hides
       guardCall(UI, 'applyMode', mode);
       
@@ -1222,7 +2794,7 @@ window.addEventListener('DOMContentLoaded', () => {
     settingsMenu.classList.add('active');
     timePaused = true; // Pause the game
 
-    console.log('[Settings] Menu opened - game paused');
+    debug('[Settings] Menu opened - game paused');
 
     // Update button visibility
     if (btnSettings) btnSettings.style.opacity = '0.5';
@@ -1236,7 +2808,7 @@ window.addEventListener('DOMContentLoaded', () => {
     settingsMenu.classList.remove('active');
     timePaused = false; // Resume the game
 
-    console.log('[Settings] Menu closed - game resumed');
+    debug('[Settings] Menu closed - game resumed');
 
     // Restore button opacity
     if (btnSettings) btnSettings.style.opacity = '1';
@@ -1260,7 +2832,7 @@ window.addEventListener('DOMContentLoaded', () => {
             btnSaveFromSettings.style.background = '';
           }, 500);
 
-          console.log('[Settings] Game saved successfully');
+          debug('[Settings] Game saved successfully');
         }
       }, 'settings:save');
     });
@@ -1289,16 +2861,16 @@ window.addEventListener('DOMContentLoaded', () => {
           document.body.classList.add('landing-active');
         }
 
-        // Reset camera
+        // Reset camera and player position (10 tiles from bottom-left)
         worldX = 0;
         worldY = 0;
-        playerWorldX = 400;
-        playerWorldY = 30320;
+        playerWorldX = 10 * CONST.TILE_SIZE;
+        playerWorldY = CONST.WORLD_ROWS * CONST.TILE_SIZE - 10 * CONST.TILE_SIZE;
 
         // Close settings menu
         closeSettingsMenu();
 
-        console.log('[Settings] Exited to main menu');
+        debug('[Settings] Exited to main menu');
       }
     });
   }
@@ -1320,8 +2892,6 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   // Timebar/TOD loop
-  let timebarT0 = null;
-  let t0 = null;
   // Time cycle constants imported from modules/constants.js
   function updateTimebar(nowMs) {
     const ui = { timebar, timebarFill, timebarCenter, timebarNight };
@@ -1330,6 +2900,20 @@ window.addEventListener('DOMContentLoaded', () => {
   function updateWorldTOD(nowMs) {
     const ui = { todOverlay, tilesEl, debugHud };
     return TB_updateWorldTOD(ui, nowMs, t0, { CYCLE_MS: CONST.CYCLE_MS, FADE_MS: CONST.FADE_MS, showTodDebug: false });
+  }
+
+  function updateDayUI(nowMs) {
+    if (!valDays) return;
+    let label = '1';
+    if (t0 !== null && Number.isFinite(t0)) {
+      const elapsed = Math.max(0, nowMs - t0);
+      const day = Math.max(1, Math.floor(elapsed / CONST.CYCLE_MS) + 1);
+      label = day.toLocaleString('en-US');
+    }
+    if (label !== dayLabelCache) {
+      dayLabelCache = label;
+      valDays.textContent = label;
+    }
   }
 
   // Initialize camera controller
@@ -1377,39 +2961,103 @@ window.addEventListener('DOMContentLoaded', () => {
     const spacing = tileSize * 1.5; // Trees every 1.5 tiles
     
     const beforeCount = natureNodes.length;
+    const treeOffset = tileSize * 2; // Move trees 2 tiles OUTWARD into OOB area
     
-    // TOP EDGE: Trees at world boundary (y = 0)
+    // TOP EDGE: Trees 2 tiles beyond boundary into OOB (y = -tileSize * 2)
     for (let x = 0; x < worldW; x += spacing) {
       const rx = x + (Math.random() - 0.5) * tileSize * 0.5;
-      spawnTreeAt(rx, 0, true);
+      spawnTreeAt(rx, -treeOffset, true);
     }
     const topCount = natureNodes.length - beforeCount;
     
-    // BOTTOM EDGE: Trees at world boundary (y = worldH)
+    // BOTTOM EDGE: Trees 2 tiles beyond boundary into OOB (y = worldH + tileSize * 2)
     for (let x = 0; x < worldW; x += spacing) {
       const rx = x + (Math.random() - 0.5) * tileSize * 0.5;
-      spawnTreeAt(rx, worldH, true);
+      spawnTreeAt(rx, worldH + treeOffset, true);
     }
     const bottomCount = natureNodes.length - beforeCount - topCount;
     
-    // LEFT EDGE: Trees at world boundary (x = 0)
+    // LEFT EDGE: Trees 2 tiles beyond boundary into OOB (x = -tileSize * 2)
     const leftStart = natureNodes.length;
     for (let y = 0; y < worldH; y += spacing) {
       const ry = y + (Math.random() - 0.5) * tileSize * 0.5;
-      spawnTreeAt(0, ry, true);
+      spawnTreeAt(-treeOffset, ry, true);
     }
     const leftCount = natureNodes.length - leftStart;
     
-    // RIGHT EDGE: Trees at world boundary (x = worldW)
+    // RIGHT EDGE: Trees 2 tiles beyond boundary into OOB (x = worldW + tileSize * 2)
     const rightStart = natureNodes.length;
     for (let y = 0; y < worldH; y += spacing) {
       const ry = y + (Math.random() - 0.5) * tileSize * 0.5;
-      spawnTreeAt(worldW, ry, true);
+      spawnTreeAt(worldW + treeOffset, ry, true);
     }
     const rightCount = natureNodes.length - rightStart;
     
-    console.log(`[OOB] Spawned ${natureNodes.length - beforeCount} OOB trees at world boundary: top=${topCount}, bottom=${bottomCount}, left=${leftCount}, right=${rightCount}`);
-    console.log(`[OOB] World boundary: 0 to ${worldW}px (${CONST.WORLD_COLS} tiles)`);
+    debug(`[OOB] Spawned ${natureNodes.length - beforeCount} OOB trees at world boundary: top=${topCount}, bottom=${bottomCount}, left=${leftCount}, right=${rightCount}`);
+    debug(`[OOB] World boundary: 0 to ${worldW}px (${CONST.WORLD_COLS} tiles)`);
+    
+    // Spawn invisible wall colliders along the edges to seal gaps between trees
+    spawnInvisibleEdgeWalls();
+    
+    // Invalidate query caches after spawning many entities
+    invalidateECSCaches();
+  }
+  
+  // Spawn invisible wall buildings at world edges to seal gaps between OOB trees
+  // Creates actual wall buildings but invisible and indestructible
+  function spawnInvisibleEdgeWalls() {
+    const worldW = CONST.WORLD_COLS * tileSize;
+    const worldH = CONST.WORLD_ROWS * tileSize;
+    let wallCount = 0;
+    
+    // Helper to spawn a single invisible wall (DOM-free for performance)
+    function spawnInvisibleWall(worldX, worldY) {
+      const eid = ecsCreateEntity();
+      TypeKind.set(eid, 'invisible-barrier');
+      PositionX.set(eid, worldX);
+      PositionY.set(eid, worldY);
+      
+      // Collision - Minimal radius to prevent sprite center crossing
+      Has.Collider.add(eid);
+      // Match player radius so collision happens right at boundary
+      const collisionRadius = CONST.PLAYER_CORE_R; // 18px - allows walking to edge
+      ColliderCoreR.set(eid, collisionRadius);
+      
+      // Add to spatial hash for efficient collision queries
+      upsertCollider(eid, { eid, x: worldX, y: worldY, r: collisionRadius, kind: 'invisible-barrier' });
+      
+      return eid;
+    }
+    
+    // Place barriers EXACTLY AT world boundary - prevents sprite centers from crossing
+    // Optimized: 1-tile spacing with minimal collision radius
+    const spacing = tileSize; // 1-tile spacing (40px) with 18px radius ensures coverage
+    
+    // TOP EDGE: Barriers exactly at y=0 (world boundary)
+    for (let x = 0; x <= worldW; x += spacing) {
+      spawnInvisibleWall(x, 0);
+      wallCount++;
+    }
+    
+    // BOTTOM EDGE: Barriers exactly at y=worldH (world boundary)
+    for (let x = 0; x <= worldW; x += spacing) {
+      spawnInvisibleWall(x, worldH);
+      wallCount++;
+    }
+    
+    // LEFT EDGE: Barriers exactly at x=0 (world boundary)
+    for (let y = 0; y <= worldH; y += spacing) {
+      spawnInvisibleWall(0, y);
+      wallCount++;
+    }
+    
+    // RIGHT EDGE: Barriers exactly at x=worldW (world boundary)
+    for (let y = 0; y <= worldH; y += spacing) {
+      spawnInvisibleWall(worldW, y);
+      wallCount++;
+    }
+    
+    debug(`[OOB] Spawned ${wallCount} invisible barrier walls to seal boundary`);
   }
 
   function spawnTreeAt(x, y, isOOB = false) {
@@ -1424,13 +3072,31 @@ window.addEventListener('DOMContentLoaded', () => {
     el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
     el.style.willChange = 'transform';
     const eid = ecsCreateNatureNode('tree', x, y, el, isOOB);
-    // Tree dimensions and collision core
-    const sz = Math.max(1, Math.round(tileSize * 1.5));
+    // Tree dimensions - OOB trees are much larger for visual impact
+    const sz = isOOB 
+      ? Math.max(1, Math.round(tileSize * 6.0))  // OOB trees: 6x tile size (huge!)
+      : Math.max(1, Math.round(tileSize * 1.5)); // Regular trees: 1.5x tile size
     el.style.width = `${sz}px`;
     el.style.height = `${sz}px`;
-    const coreR = sz * CONST.TREE_CORE_FACTOR * CONST.CORE_PHYSICAL_SCALE;
+    
+    // OOB border trees: invisible barriers handle collision, so trees can have minimal collision
+    // This prevents the large tree visual from blocking player movement
+    // Regular trees use normal collision
+    const coreR = isOOB 
+      ? tileSize * 0.1  // OOB trees: tiny collision (invisible walls do the work)
+      : sz * CONST.TREE_CORE_FACTOR * CONST.CORE_PHYSICAL_SCALE;
+    
     ColliderCoreR.set(eid, coreR);
+    
+    // Store OOB flag on element for easy lookup
+    if (isOOB) {
+      el.dataset.isOOB = 'true';
+    }
+    
     natureNodes.push({ type: 'tree', x, y, el, eid, coreR, isOOB, size: sz, isBorder: isOOB });
+
+    Has.Collider.add(eid);
+    upsertCollider(eid, { eid, x, y, r: coreR, kind: 'tree' });
 
     // Position element (centered on world coords)
     el.style.left = `${Math.round(x - sz / 2)}px`;
@@ -1450,15 +3116,10 @@ window.addEventListener('DOMContentLoaded', () => {
   function rebuildCollisionHash() {
     if (!collisionHash) return;
     collisionHash.clear();
-    
-    // Add all colliders to spatial hash
+
     if (Has.Collider) {
       for (const eid of Has.Collider) {
-        const ex = PositionX.get(eid);
-        const ey = PositionY.get(eid);
-        if (typeof ex === 'number' && typeof ey === 'number') {
-          collisionHash.insert({ eid, x: ex, y: ey });
-        }
+        upsertCollider(eid);
       }
     }
   }
@@ -1475,19 +3136,19 @@ window.addEventListener('DOMContentLoaded', () => {
   function resolveSoftCollisions(px, py) {
     if (!Has.Collider || Has.Collider.size === 0) return { x: px, y: py };
     
-    profiler.start('collision');
+    perfSystem.start('collision');
+    const collisionStart = performance.now();
     
     let x = px, y = py;
     const checkRadius = tileSize * 8; // Only check entities within 8 tiles
     
     for (let iter = 0; iter < 2; iter++) { // two passes to reduce tunneling
-      // Use spatial hash to get nearby entities only
+      // Use spatial hash for O(1) proximity queries (no fallback - always efficient!)
       const nearby = collisionHash ? collisionHash.query(x, y, checkRadius) : [];
       
-      // Fallback to full scan if spatial hash not ready
-      const toCheck = nearby.length > 0 ? nearby.map(n => n.eid) : [...Has.Collider];
-      
-      for (const eid of toCheck) {
+      // Process only nearby entities (spatial hash optimization)
+      for (const entry of nearby) {
+        const eid = entry.eid;
         const core = ColliderCoreR.get(eid);
         const ex = PositionX.get(eid);
         const ey = PositionY.get(eid);
@@ -1499,10 +3160,20 @@ window.addEventListener('DOMContentLoaded', () => {
         
         const isBuilding = kind !== 'tree' && kind !== 'stone';
         const isZombie = kind === 'zombie';
-        // Doors are passable for players (will be solid for zombies/bosses later)
+        const isInvisibleBarrier = kind === 'invisible-barrier';
+        // Doors and slow traps are passable for players (zombies collide with doors, slow traps slow zombies)
         const isDoor = kind === 'door';
-        // Buildings & zombies: solid collision (0% penetration). Nature: soft collision (12% penetration). Doors: passable for players
-        const allowPen = isDoor ? 1 : (isBuilding ? 0 : CONST.ALLOW_PEN_FRAC);
+        const isSlowTrap = kind === 'slowtrap';
+        
+        // Check if this is an OOB border tree (100% collision, no penetration)
+        const el = SpriteEl.get(eid);
+        const isOOBTree = kind === 'tree' && el?.dataset?.isOOB === 'true';
+        
+        // Buildings & zombies & invisible barriers: solid collision (0% penetration). 
+        // OOB border trees: solid collision (0% penetration).
+        // Regular nature: soft collision (12% penetration). 
+        // Doors & slow traps: 100% passable for players
+        const allowPen = (isDoor || isSlowTrap) ? 1 : ((isBuilding || isOOBTree || isInvisibleBarrier) ? 0 : CONST.ALLOW_PEN_FRAC);
         
         const dx = x - ex;
         const dy = y - ey;
@@ -1515,25 +3186,40 @@ window.addEventListener('DOMContentLoaded', () => {
           y += uy * push;
           
           // Debug: log zombie collisions
-          if (isZombie && push > 0.1) {
-            console.log(`[Collision] Zombie collision: dist=${dist.toFixed(1)}, required=${required.toFixed(1)}, push=${push.toFixed(1)}, core=${core}`);
+          if (LOGGER_DEV && isZombie && push > 0.1) {
+            debug(`[Collision] Zombie collision: dist=${dist.toFixed(1)}, required=${required.toFixed(1)}, push=${push.toFixed(1)}, core=${core}`);
           }
         }
       }
     }
     
-    profiler.end('collision');
+    perfSystem.record('collisionTime', performance.now() - collisionStart);
+    perfSystem.end('collision');
     return { x, y };
   }
 
   function stepMovement(now, dt) {
     if (!dt || dt === 0) return;
+    
+    // Don't allow movement when dead
+    if (DeathRespawnSystem && DeathRespawnSystem.isDead && DeathRespawnSystem.isDead()) {
+      return;
+    }
+    
     let vx = 0, vy = 0;
     const anyInput = (inputDir.x !== 0 || inputDir.y !== 0);
     if (anyInput) {
-      vx = inputDir.x * baseSpeedPps;
-      vy = inputDir.y * baseSpeedPps;
-      lastMoveDir.x = inputDir.x; lastMoveDir.y = inputDir.y;
+      // Normalize diagonal movement to prevent faster diagonal speed
+      let dirX = inputDir.x;
+      let dirY = inputDir.y;
+      const magnitude = Math.sqrt(dirX * dirX + dirY * dirY);
+      if (magnitude > 0) {
+        dirX /= magnitude;
+        dirY /= magnitude;
+      }
+      vx = dirX * baseSpeedPps;
+      vy = dirY * baseSpeedPps;
+      lastMoveDir.x = dirX; lastMoveDir.y = dirY;
       glideActive = false;
     } else if (glideActive) {
       const t = Math.max(0, glideEndTime - now) / CONST.GLIDE_DURATION_MS; // 1..0
@@ -1561,8 +3247,9 @@ window.addEventListener('DOMContentLoaded', () => {
     // Clamp to world bounds with overscroll
     const clampedX = Math.max(-overscroll, Math.min(worldW + overscroll, desiredX));
     const clampedY = Math.max(-overscroll, Math.min(worldH + overscroll, desiredY));
-    // Resolve collisions with trees/stones
+    // Resolve collisions with trees/stones and invisible barriers
     const resolved = resolveSoftCollisions(clampedX, clampedY);
+    
     playerWorldX = resolved.x;
     playerWorldY = resolved.y;
     // Camera follows player, can show beyond world to reveal OOB
@@ -1570,6 +3257,11 @@ window.addEventListener('DOMContentLoaded', () => {
     worldY = playerWorldY - viewH / 2;
     Camera.clampCamera();
     Camera.updateEntitiesTransform();
+    
+    // Update tower range indicator position if visible
+    if (TowerRangeIndicator) {
+      guardCall(TowerRangeIndicator, 'updatePosition');
+    }
   }
 
   // Culling: track which entities are visible
@@ -1581,7 +3273,8 @@ window.addEventListener('DOMContentLoaded', () => {
     if (now - lastCullTime < CULL_INTERVAL_MS) return;
     lastCullTime = now;
     
-    profiler.start('culling');
+    perfSystem.start('culling');
+    const cullStart = performance.now();
     
     const viewW = gameMap.clientWidth;
     const viewH = gameMap.clientHeight;
@@ -1605,73 +3298,175 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     }
     
-    profiler.end('culling');
+    perfSystem.record('cullTime', performance.now() - cullStart);
+    perfSystem.end('culling');
   }
 
   function frame(now) {
     try {
+      const nowPerf = now;
+      const frameStartTime = nowPerf;
+      
+      // Frame rate limiting: cap at 120 FPS
+      const timeSinceLastFrame = nowPerf - lastFrameTime;
+      if (timeSinceLastFrame < MIN_FRAME_TIME) {
+        // Not enough time passed, skip this frame but still request next one
+        requestAnimationFrame(frame);
+        return;
+      }
+      lastFrameTime = nowPerf;
+      
+      const nowWall = Date.now();
+
       // Track frame timing for performance monitoring
-      profiler.tickFrame(now);
-      profiler.start('frame');
+      perfSystem.tickFrame(nowPerf);
+      perfSystem.start('frame');
 
       // FPS monitoring
-      fpsMonitor.tick(now);
+      fpsMonitor.tick(nowPerf);
 
-      if (timebar && !timebarT0) timebarT0 = now;
-      if (!t0) t0 = now;
+      if (gameStarted) {
+        if (timebar && timebarT0 === null) timebarT0 = nowPerf;
+        if (t0 === null) {
+          if (savedTodElapsedMs !== null && Number.isFinite(savedTodElapsedMs)) {
+            t0 = Math.max(0, nowWall - savedTodElapsedMs);
+            savedTodElapsedMs = null;
+          } else {
+            t0 = nowWall;
+          }
+        }
+      }
 
       // Calculate dt once for this frame
       let frameDt = 0;
       if (lastTimestamp != null) {
-        frameDt = Math.max(0, (now - lastTimestamp) / 1000);
+        frameDt = Math.max(0, (nowPerf - lastTimestamp) / 1000);
       }
-      lastTimestamp = now;
+      lastTimestamp = nowPerf;
 
-      profiler.start('movement');
-      stepMovement(now, frameDt);
-      updatePlayerDom();
-      guardCall(Harvesting, 'updateSwing');
-      guardCall(Hands, 'update', now);
-      profiler.end('movement');
+      perfSystem.start('movement');
+      const movementStart = performance.now();
+      try {
+        stepMovement(nowPerf, frameDt);
+        updatePlayerDom();
+        guardCall(Harvesting, 'updateSwing');
+        guardCall(Hands, 'update', nowPerf);
+        guardCall(WeaponArcIndicator, 'update'); // Update weapon arc indicator
+        guardCall(ArrowProjectile, 'update', nowPerf); // Update arrow projectiles
+        guardCall(BombProjectile, 'update', nowPerf); // Update bomb projectiles
+      } catch (err) {
+        error('[Frame] Movement subsystem error:', err);
+      }
+      perfSystem.record('movementTime', performance.now() - movementStart);
+      perfSystem.end('movement');
 
-      profiler.start('tiles');
-      WT.updateTilesPosition();
-      profiler.end('tiles');
+      perfSystem.start('tiles');
+      try {
+        WT.updateTilesPosition();
+      } catch (err) {
+        error('[Frame] Tiles subsystem error:', err);
+      }
+      perfSystem.end('tiles');
 
-      profiler.start('minimap');
-      WT.updateMinimapPosition(playerWorldX, playerWorldY);
-      profiler.end('minimap');
+      perfSystem.start('minimap');
+      try {
+        WT.updateMinimapPosition(playerWorldX, playerWorldY);
+      } catch (err) {
+        error('[Frame] Minimap subsystem error:', err);
+      }
+      perfSystem.end('minimap');
+
+      // Update build ghost position when camera moves
+      if (BuildCtrl && typeof BuildCtrl.updateGhostPosition === 'function') {
+        guardCall(BuildCtrl, 'updateGhostPosition');
+      }
+
+      // Clear and render canvas tooltips
+      tooltipCtx.clearRect(0, 0, tooltipCanvas.width, tooltipCanvas.height);
+      if (CanvasTooltipSystem && CanvasTooltipSystem.isVisible()) {
+        CanvasTooltipSystem.render(tooltipCtx, { x: worldX, y: worldY });
+      }
 
       // Cull off-screen entities
-      cullEntities(now);
+      cullEntities(nowPerf);
 
       // Update tree lifecycle (regrowth)
-      profiler.start('tree-lifecycle');
-      const treeChanges = treeLifecycle.update(now);
+      perfSystem.start('tree-lifecycle');
+      const treeChanges = treeLifecycle.update(nowPerf);
       for (const change of treeChanges) {
-        console.log(`[Tree] Lifecycle update: eid=${change.eid} state=${change.state} scale=${change.scale.toFixed(2)}`);
+        debug(`[Tree] Lifecycle update: eid=${change.eid} state=${change.state} scale=${change.scale.toFixed(2)}`);
         updateTreeVisuals(change.eid, change.scale, change.state);
       }
-      profiler.end('tree-lifecycle');
+      perfSystem.end('tree-lifecycle');
 
       // Update tower targeting and rotations
-      profiler.start('tower-targeting');
-      guardCall(TowerTargeting, 'updateTowerTargeting', now, frameDt);
-      guardCall(TowerTargeting, 'updateAllTowerRotations');
-      profiler.end('tower-targeting');
+      perfSystem.start('tower-targeting');
+      const towerStart = performance.now();
+      try {
+        guardCall(TowerTargeting, 'updateTowerTargeting', nowPerf, frameDt);
+        guardCall(TowerTargeting, 'updateAllTowerRotations');
+      } catch (err) {
+        error('[Frame] Tower targeting subsystem error:', err);
+      }
+      perfSystem.end('tower-targeting');
+
+      // Update tower combat (firing and projectiles)
+      perfSystem.start('tower-combat');
+      try {
+        // Update predicted aim positions for all towers (for accurate head rotation)
+        guardCall(TowerCombat, 'updateTowerAimPositions');
+        guardCall(TowerCombat, 'processTowerAttacks', nowPerf);
+        guardCall(TowerCombat, 'updateProjectiles', frameDt, nowPerf, { x: playerWorldX, y: playerWorldY });
+      } catch (err) {
+        error('[Frame] Tower combat subsystem error:', err);
+      }
+      perfSystem.record('towerTime', performance.now() - towerStart);
+      perfSystem.end('tower-combat');
+
+      // Regenerate building health
+      perfSystem.start('building-regen');
+      try {
+        guardCall(BuildingHealthSys, 'regenerateBuildings', frameDt, nowPerf);
+      } catch (err) {
+        error('[Frame] Building health subsystem error:', err);
+      }
+      perfSystem.end('building-regen');
+
+      // Regenerate player health
+      if (playerHealth < playerMaxHealth) {
+        const timeSinceDamage = nowPerf - playerLastDamageTime;
+        if (timeSinceDamage >= PLAYER_REGEN_DELAY) {
+          const regenAmount = PLAYER_REGEN_RATE * frameDt;
+          playerHealth = Math.min(playerMaxHealth, playerHealth + regenAmount);
+          
+          // Update health bars
+          const healthPct = (playerHealth / playerMaxHealth) * 100;
+          if (healthbarFill) {
+            healthbarFill.style.width = `${healthPct}%`;
+          }
+          const playerHealthbarFill = document.getElementById('player-healthbar-fill');
+          if (playerHealthbarFill) {
+            playerHealthbarFill.style.width = `${healthPct}%`;
+          }
+        }
+      }
 
       // Update zombies (movement and AI)
-      profiler.start('zombies');
-      if (ZombieSystem && frameDt > 0) {
-        const player = { x: playerWorldX, y: playerWorldY };
-        // Find gold stash position (first building with type 'stash')
-        const stashBuilding = buildings.find(b => b.type === 'stash');
-        const goldStash = stashBuilding ? { x: stashBuilding.x, y: stashBuilding.y } : null;
+      perfSystem.start('zombies');
+      const zombieStart = performance.now();
+      try {
+        if (ZombieSystem && frameDt > 0) {
+          const player = { x: playerWorldX, y: playerWorldY };
+          // Find gold stash position (first building with type 'stash')
+          const stashBuilding = buildings.find(b => b.type === 'stash');
+          const goldStash = stashBuilding ? { x: stashBuilding.x, y: stashBuilding.y, eid: stashBuilding.eid } : null;
 
-        // Damage callback when zombie attacks
+        // Damage callback when zombie attacks player
         const onZombieDamage = (damage) => {
           playerHealth = Math.max(0, playerHealth - damage);
-          console.log(`[Player] Took ${damage} damage! Health: ${playerHealth}/${playerMaxHealth}`);
+          playerLastDamageTime = nowPerf; // Reset regen timer
+          debug(`[Player] Took ${damage} damage! Health: ${playerHealth}/${playerMaxHealth}`);
+          eventBus.emit(GameEvents.PLAYER_DAMAGE, { damage, health: playerHealth, maxHealth: playerMaxHealth });
 
           // Update health bars
           const healthPct = (playerHealth / playerMaxHealth) * 100;
@@ -1684,17 +3479,111 @@ window.addEventListener('DOMContentLoaded', () => {
             playerHealthbarFill.style.width = `${healthPct}%`;
           }
 
-          // Check for death
-          if (playerHealth <= 0) {
-            console.log('[Player] ☠️ PLAYER DIED');
-            // TODO: Game over logic
+          // Death check is handled by DeathRespawnSystem in game loop
+        };
+
+        // Damage callback when zombie attacks building (stash)
+        const onBuildingDamage = (buildingEid, damage) => {
+          if (LOGGER_DEV) console.log(`[App] onBuildingDamage called: buildingEid=${buildingEid}, damage=${damage}`);
+          const destroyed = guardCall(BuildingHealthSys, 'damageBuilding', buildingEid, damage, nowPerf);
+          if (LOGGER_DEV) console.log(`[App] damageBuilding returned: destroyed=${destroyed}`);
+          if (destroyed) {
+            // Remove building from game
+            const kind = TypeKind.get(buildingEid);
+            console.log(`[Building] ${kind} ${buildingEid} was DESTROYED!`);
+            eventBus.emit(GameEvents.BUILDING_DESTROY, { eid: buildingEid, kind });
+            
+            // Find building in array
+            const buildingIndex = buildings.findIndex(b => b.eid === buildingEid);
+            if (buildingIndex !== -1) {
+              const building = buildings[buildingIndex];
+              const el = SpriteEl.get(buildingEid);
+              
+              // Notify resource generation system
+              if (ResourceGeneration && (building.type === 'goldmine' || building.type === 'harvester')) {
+                ResourceGeneration.onBuildingDestroyed(buildingEid);
+              }
+              
+              // Clean up ECS components
+              Has.Position.delete(buildingEid);
+              PositionX.delete(buildingEid);
+              PositionY.delete(buildingEid);
+              Has.Sprite.delete(buildingEid);
+              SpriteEl.delete(buildingEid);
+              SpriteType.delete(buildingEid);
+              Has.Type.delete(buildingEid);
+              TypeKind.delete(buildingEid);
+              Has.Collider.delete(buildingEid);
+              ColliderCoreR.delete(buildingEid);
+              Has.Tower.delete(buildingEid);
+              
+              // Clean up building health components
+              BuildingHealthSys.cleanupBuilding(buildingEid);
+              
+              // Clean up tower targeting
+              if (['cannon', 'arrow', 'melee', 'bomb', 'mage'].includes(kind)) {
+                guardCall(TowerTargeting, 'unregisterTower', buildingEid);
+              }
+              
+              // Remove from entity grid
+              if (entityGrid) {
+                try {
+                  entityGrid.removeEntity(buildingEid);
+                } catch (e) {
+                  console.warn('[Building] Failed to remove from entity grid:', e);
+                }
+              }
+              
+              // Rebuild collision hash
+              rebuildCollisionHash();
+              
+              // Remove from buildings array
+              buildings.splice(buildingIndex, 1);
+              
+              // Clean up tooltip if exists
+              try {
+                if (el && el._placedTooltip) {
+                  el._placedTooltip.remove();
+                  el._placedTooltip = null;
+                }
+              } catch (err) {
+                warn('[Building] Failed to cleanup tooltip:', err);
+              }
+              
+              // Remove DOM element
+              try { 
+                if (el) el.remove(); 
+              } catch {}
+              
+              console.log(`[Building] ${kind} removed. Remaining buildings: ${buildings.length}`);
+              
+              // Check if Gold Stash was destroyed (game over!)
+              if (kind === 'stash') {
+                console.log('[Building] GOLD STASH DESTROYED! Game Over!');
+                if (DeathRespawnSystem && DeathRespawnSystem.onStashDestroyed) {
+                  DeathRespawnSystem.onStashDestroyed();
+                }
+              }
+            }
           }
         };
 
-        guardCall(ZombieSystem, 'updateZombies', frameDt, player, goldStash, now, onZombieDamage);
-        guardCall(ZombieSystem, 'renderZombies', worldX, worldY);
+          guardCall(ZombieSystem, 'updateZombies', frameDt, player, goldStash, nowPerf, onZombieDamage, onBuildingDamage);
+          // Pass viewport dimensions for render culling
+          const viewW = gameMap.clientWidth;
+          const viewH = gameMap.clientHeight;
+          guardCall(ZombieSystem, 'renderZombies', worldX, worldY, viewW, viewH);
+        }
+      } catch (err) {
+        error('[Frame] Zombie subsystem error:', err);
       }
-      profiler.end('zombies');
+      perfSystem.record('zombieTime', performance.now() - zombieStart);
+      perfSystem.end('zombies');
+      
+      // Check for player death
+      if (DeathRespawnSystem) {
+        guardCall(DeathRespawnSystem, 'checkPlayerDeath');
+      }
 
       // Debug HUD
       if (debugHud) {
@@ -1709,15 +3598,31 @@ window.addEventListener('DOMContentLoaded', () => {
         if (debugHud.style.display !== 'block') debugHud.style.display = 'block';
       }
 
-      if (!timePaused) {
-        guard(true, () => updateTimebar(now), 'updateTimebar');
-        guard(true, () => updateWorldTOD(now), 'updateWorldTOD');
+      if (gameStarted && !timePaused) {
+        guard(true, () => updateTimebar(nowPerf), 'updateTimebar');
+        guard(true, () => updateWorldTOD(nowWall), 'updateWorldTOD');
+        
+        // Update day/night cycle (V2)
+        if (DayNightSystem && t0 !== null) {
+          guardCall(DayNightSystem, 'update', nowWall, t0);
+        }
       }
 
-      profiler.end('frame');
+      if (gameStarted) {
+        updateDayUI(nowWall);
+      }
+
+      perfSystem.end('frame');
+      
+      // Performance metrics collection
+      const frameEndTime = performance.now();
+      const totalFrameTime = frameEndTime - frameStartTime;
+      perfSystem.record('entityCount', natureNodes.length + buildings.length + (ZombieSystem?.getActiveZombieCount?.() || 0));
+      perfSystem.record('visibleEntities', visibleNatureNodes.size + buildings.length);
+      
       requestAnimationFrame(frame);
-    } catch (error) {
-      console.error('[Frame] Critical error in game loop:', error);
+    } catch (err) {
+      error('[Frame] Critical error in game loop:', err);
       // Attempt to continue after error
       requestAnimationFrame(frame);
     }
@@ -1740,12 +3645,108 @@ window.addEventListener('DOMContentLoaded', () => {
 
   // Boot
   computeTileSizeAndGrid();
+  // ========================================================================
+  // Event Bus Listeners - Decouple systems with event-driven architecture
+  // ========================================================================
+  
+  // Day/Night cycle events
+  eventBus.on(GameEvents.NIGHT_START, (data) => {
+    if (WaveSystem) {
+      guardCall(WaveSystem, 'onNightStart');
+    }
+  });
+  
+  eventBus.on(GameEvents.DAY_START, (data) => {
+    // Notify wave system that new day/cycle has started
+    if (WaveSystem) {
+      guardCall(WaveSystem, 'onDayStart');
+    }
+  });
+  
+  // Zombie events
+  eventBus.on(GameEvents.ZOMBIE_DEATH, (data) => {
+    if (WaveSystem && data && data.eid) {
+      guardCall(WaveSystem, 'onZombieDeath', data.eid);
+    }
+  });
+  
+  // Player events
+  eventBus.on(GameEvents.PLAYER_DEATH, (data) => {
+    if (ZombieSystem && ZombieSystem.killPlayerTargetingZombies) {
+      ZombieSystem.killPlayerTargetingZombies();
+    }
+    if (WaveSystem && WaveSystem.reset) {
+      WaveSystem.reset();
+    }
+  });
+  
+  // Wave events
+  eventBus.on(GameEvents.WAVE_START, (data) => {
+    if (LOGGER_DEV) console.log(`[Wave] Event: Wave ${data.waveNumber} started`);
+    // Update UI
+    const stashBuilding = buildings.find(b => b.type === 'stash');
+    if (stashBuilding && stashBuilding.el && stashBuilding.el._waveButton) {
+      const btn = stashBuilding.el._waveButton;
+      btn.textContent = `Wave ${data.waveNumber} Active`;
+      btn.classList.add('disabled');
+    }
+  });
+  
+  eventBus.on(GameEvents.WAVE_COMPLETE, (data) => {
+    if (LOGGER_DEV) console.log(`[Wave] Event: Wave ${data.waveNumber} complete`);
+    const stashBuilding = buildings.find(b => b.type === 'stash');
+    if (stashBuilding && stashBuilding.el && stashBuilding.el._waveButton) {
+      const btn = stashBuilding.el._waveButton;
+      const nextWave = data.waveNumber + 1;
+      btn.textContent = `Ready for Wave ${nextWave}`;
+      if (stashBuilding.el._updateWaveButtonState) {
+        stashBuilding.el._updateWaveButtonState();
+      }
+    }
+  });
+  
+  // Building events
+  eventBus.on(GameEvents.BUILDING_DESTROY, (data) => {
+    if (LOGGER_DEV) console.log(`[Building] Event: Building destroyed`, data);
+  });
+  
+  debug('[EventBus] Registered listeners for game events');
+  
+  // Expose architectural systems globally for debugging
+  window.eventBus = eventBus;
+  window.ecsManager = ecsManager;
+  window.GameEvents = GameEvents;
+  debug('[Architecture] Event Bus and Enhanced ECS exposed to window for debugging');
+  
   WT.buildTiles();
   WT.updateTilesPosition();
   Camera.updateEntitiesTransform(); // Initialize entities transform at boot
   requestAnimationFrame(frame);
 
-  console.log('[Zombs] app.js boot complete');
+  debug('[Zombs] app.js boot complete');
+
+  // Ready for Wave event handler
+  if (entitiesEl && !entitiesEl._readyForWaveHandler) {
+    entitiesEl._readyForWaveHandler = true;
+    events.on(entitiesEl, 'ready-for-wave', (e) => {
+      const { element: el, kind } = e.detail || {};
+      if (!el || kind !== 'stash') return;
+      
+      if (WaveSystem) {
+        const success = guardCall(WaveSystem, 'advanceWave');
+        if (success && el._waveButton) {
+          // Update button text to show next wave will spawn at night
+          const state = guardCall(WaveSystem, 'getState');
+          const nextWave = state ? state.wave : 1;
+          el._waveButton.textContent = `Wave ${nextWave} at Night`;
+          el._waveButton.classList.add('disabled');
+          console.log(`[UI] Advanced to Wave ${nextWave}`);
+        } else {
+          console.log('[UI] Cannot advance wave - button clicked too early or already advanced');
+        }
+      }
+    });
+  }
 
   // Building sell event handler
   if (entitiesEl && !entitiesEl._buildingSellHandler) {
@@ -1757,14 +3758,14 @@ window.addEventListener('DOMContentLoaded', () => {
       // Find building in buildings array by element
       const buildingIndex = buildings.findIndex(b => b.el === el);
       if (buildingIndex === -1) {
-        console.warn('[Sell] Building not found in buildings array');
+        warn('[Sell] Building not found in buildings array');
         return;
       }
       
       const building = buildings[buildingIndex];
       const eid = building.eid;
       
-      console.log(`[Sell] Removing building ${kind} (eid=${eid})`);
+      debug(`[Sell] Removing building ${kind} (eid=${eid})`);
       
       // Clean up ECS data
       if (eid) {
@@ -1783,6 +3784,11 @@ window.addEventListener('DOMContentLoaded', () => {
         // Clean up tower targeting data
         guardCall(TowerTargeting, 'unregisterTower', eid);
         
+        // Clean up tower range indicator
+        if (TowerRangeIndicator) {
+          guardCall(TowerRangeIndicator, 'onTowerDestroyed', eid);
+        }
+        
         // Remove from entity grid
         if (entityGrid) {
           try {
@@ -1795,7 +3801,7 @@ window.addEventListener('DOMContentLoaded', () => {
         // Rebuild collision hash to remove this entity
         if (collisionHash) {
           rebuildCollisionHash();
-          console.log('[Sell] Rebuilt collision hash');
+          debug('[Sell] Rebuilt collision hash');
         }
       }
       
@@ -1805,24 +3811,76 @@ window.addEventListener('DOMContentLoaded', () => {
       // Remove DOM element
       try { el.remove(); } catch {}
       
-      console.log(`[Sell] ✓ Building removed. Remaining buildings: ${buildings.length}`);
+      debug(`[Sell] ✓ Building removed. Remaining buildings: ${buildings.length}`);
     });
   }
 
-  // Mouse events for harvesting (pickaxe swinging)
+  // Mouse events for harvesting (pickaxe swinging), bow charging, and tower range
   if (gameMap && !gameMap._harvestMouse) {
     gameMap._harvestMouse = true;
     events.on(gameMap, 'mousedown', (e) => {
       if (!gameStarted) return;
       if (e.button !== 0) return; // Only left mouse button
-      // Get current facing angle from hands
-      const facingDeg = Hands?.getFacingAngleDeg ? Hands.getFacingAngleDeg() : -90;
-      guardCall(Harvesting, 'onMouseDown', facingDeg);
+      
+      // Check if we clicked on a building element
+      const clickedBuilding = e.target.closest('.entity.build');
+      
+      if (clickedBuilding) {
+        // Clicked on a building - don't harvest, the building's handler will show tooltip
+        return;
+      }
+      
+      // Clicked empty space - hide old range indicator
+      if (TowerRangeIndicator) {
+        guardCall(TowerRangeIndicator, 'hideRange');
+      }
+      
+      // Check if player has bow equipped
+      const selectedSlot = HandInv ? HandInv.getSlots()[HandInv.getSelectedIndex()] : null;
+      const weaponType = selectedSlot ? selectedSlot.split('_')[0] : 'pickaxe';
+      
+      if (weaponType === 'bow' && Hands) {
+        // Start bow charge animation
+        guardCall(Hands, 'startBowCharge');
+      } else if (weaponType === 'bomb') {
+        // Bombs throw instantly on click (no swing animation)
+        // Just track that mouse is down
+      } else {
+        // Normal harvesting/melee attack
+        const facingDeg = Hands?.getFacingAngleDeg ? Hands.getFacingAngleDeg() : -90;
+        guardCall(Harvesting, 'onMouseDown', facingDeg);
+      }
+      
       e.preventDefault();
     });
     events.on(gameMap, 'mouseup', (e) => {
       if (!gameStarted) return;
-      if (e.button === 0) guardCall(Harvesting, 'onMouseUp');
+      if (e.button === 0) {
+        // Check if player has bow equipped
+        const selectedSlot = HandInv ? HandInv.getSlots()[HandInv.getSelectedIndex()] : null;
+        const weaponType = selectedSlot ? selectedSlot.split('_')[0] : 'pickaxe';
+        
+        if (weaponType === 'bow' && Hands && Hands.isBowCharging && Hands.isBowCharging()) {
+          // Release bow arrow
+          const result = guardCall(Hands, 'releaseBowArrow');
+          if (result && ArrowProjectile) {
+            // Get bow tier
+            const tier = HandInv ? HandInv.getSelectedTier() : 1;
+            // Fire arrow projectile with charge percent
+            guardCall(ArrowProjectile, 'fireArrow', result.facingDeg, tier, result.chargePercent);
+            console.log('[Bow] Arrow fired at', result.chargePercent * 100 + '% charge, tier:', tier);
+          }
+        } else if (weaponType === 'bomb' && BombProjectile) {
+          // Throw bomb instantly on mouse release
+          const tier = HandInv ? HandInv.getSelectedTier() : 1;
+          const facingDeg = Hands ? Hands.getFacingAngleDeg() : -90;
+          guardCall(BombProjectile, 'throwBomb', facingDeg, tier, 1.0);
+          console.log('[Bomb] Bomb thrown, tier:', tier);
+        } else {
+          // Normal harvesting mouseup
+          guardCall(Harvesting, 'onMouseUp');
+        }
+      }
     });
   }
   // Fallback: capture mouseup anywhere
@@ -1830,7 +3888,18 @@ window.addEventListener('DOMContentLoaded', () => {
     window._harvestMouseUp = true;
     events.on(window, 'mouseup', (e) => {
       if (!gameStarted) return;
-      if (e.button === 0) guardCall(Harvesting, 'onMouseUp');
+      if (e.button === 0) {
+        // Check if bow is charging and release it
+        if (Hands && Hands.isBowCharging && Hands.isBowCharging()) {
+          const result = guardCall(Hands, 'releaseBowArrow');
+          if (result && ArrowProjectile) {
+            const tier = HandInv ? HandInv.getSelectedTier() : 1;
+            guardCall(ArrowProjectile, 'fireArrow', result.facingDeg, tier, result.chargePercent);
+            console.log('[Bow] Arrow fired (fallback) at', result.chargePercent * 100 + '% charge, tier:', tier);
+          }
+        }
+        guardCall(Harvesting, 'onMouseUp');
+      }
     });
   }
 
@@ -1847,6 +3916,12 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const key = (e.key || '').toLowerCase();
     if (key === 'w' || key === 'a' || key === 's' || key === 'd') {
+      // Check if movement is still frozen
+      if (performance.now() < movementFrozenUntil) {
+        e.preventDefault(); // Prevent browser scroll but don't register movement
+        return;
+      }
+      
       const hadNone = !(keys.w || keys.a || keys.s || keys.d);
       if (key === 'w') keys.w = true;
       if (key === 'a') keys.a = true;
@@ -1855,6 +3930,14 @@ window.addEventListener('DOMContentLoaded', () => {
       recomputeInputDir();
       if (!hadNone) { glideActive = false; }
       e.preventDefault(); // Prevent browser scroll/default behavior
+      return;
+    }
+    if (key === 'escape') {
+      // Hide tower range indicator
+      if (TowerRangeIndicator) {
+        guardCall(TowerRangeIndicator, 'hideRange');
+      }
+      e.preventDefault();
       return;
     }
     if (key === 'q') {
@@ -1876,26 +3959,51 @@ window.addEventListener('DOMContentLoaded', () => {
         const fpsEl = document.getElementById('fps-monitor');
         if (fpsEl && fpsEl.style.display !== 'none') {
           fpsMonitor.hide();
-          console.log('[FPS] Monitor hidden');
+          debug('[FPS] Monitor hidden');
         } else {
           fpsMonitor.show();
-          console.log('[FPS] Monitor shown');
+          debug('[FPS] Monitor shown');
         }
       }
       e.preventDefault();
       return;
     }
     if (key === 'p') {
-      // Toggle performance profiler
-      if (profiler.enabled) {
-        profiler.report();
-        profiler.disable();
-        console.log('[Profiler] Disabled');
+      // Toggle unified performance system
+      if (perfSystem.enabled) {
+        perfSystem.printReport();
+        perfSystem.disable();
+        debug('[Performance] System disabled');
       } else {
-        profiler.enable();
-        profiler.reset();
-        console.log('[Profiler] Enabled - press P again to see report');
+        perfSystem.enable();
+        perfSystem.reset();
+        debug('[Performance] System enabled - press P again to see report');
       }
+      e.preventDefault();
+      return;
+    }
+    if (key === 'l') {
+      // Logger statistics and controls
+      if (e.shiftKey) {
+        // Shift+L: Export logs to clipboard
+        logger.exportToClipboard().then(success => {
+          if (success) {
+            console.log('[Logger] ✅ Logs copied to clipboard');
+          }
+        });
+      } else if (e.ctrlKey) {
+        // Ctrl+L: Download logs
+        logger.downloadLogs();
+      } else {
+        // L: Show logger statistics
+        logger.printStats();
+      }
+      e.preventDefault();
+      return;
+    }
+    if (key === 'g') {
+      // G: Show game state
+      gameState.printState();
       e.preventDefault();
       return;
     }
@@ -1910,35 +4018,46 @@ window.addEventListener('DOMContentLoaded', () => {
       e.preventDefault();
       return;
     }
-    if (/^[1-9]$/.test(key)) {
-      if (mode !== 'build') return;
+    // Build mode hotkeys 1-9 for building selection
+    if (/^[1-9]$/.test(key) && mode === 'build') {
       const n = parseInt(key, 10);
       // Map to first 9 build slots excluding harvester and stash
       const all = Array.from(buildMenu.querySelectorAll('.build-slot'));
       const filtered = all.filter(el => !el.classList.contains('harvester') && !el.classList.contains('stash'));
       const idx = Math.max(0, Math.min(filtered.length - 1, n - 1));
       const slot = filtered[idx];
-      if (!slot) return;
+      if (!slot) {
+        e.preventDefault();
+        return;
+      }
       // Determine kind from class list
       const kinds = ['wall','door','slowtrap','crafting','arrow','cannon','melee','bomb','mage','goldmine','harvester','stash'];
       let kind = '';
       for (const k of kinds) { if (slot.classList.contains(k)) { kind = k; break; } }
-      if (!kind) return;
+      if (!kind) {
+        e.preventDefault();
+        return;
+      }
       // Gating
-      if (!stashPlaced && kind !== 'stash') { console.warn('Place your Gold Stash first'); return; }
+      if (!stashPlaced && kind !== 'stash') { 
+        warn('Place your Gold Stash first'); 
+        e.preventDefault();
+        return; 
+      }
       // Highlight and begin placement
       all.forEach(el => el.classList.remove('selected'));
       slot.classList.add('selected');
       guardCall(BuildCtrl, 'beginPlacement', kind);
       e.preventDefault();
+      return;
     }
-    // Combat mode inventory hotkeys 1..7 to select inventory slot
-    if (/^[1-7]$/.test(key)) {
-      if (mode !== 'combat') return;
+    // Combat mode inventory hotkeys 1-7 to select inventory slot
+    if (/^[1-7]$/.test(key) && mode === 'combat') {
       const n = parseInt(key, 10) - 1; // 0..6
       guardCall(HandInv, 'selectSlot', n);
       selectedInvIndex = Math.max(0, Math.min(6, n));
       e.preventDefault();
+      return;
     }
   });
   // Admin buttons
@@ -1949,8 +4068,28 @@ window.addEventListener('DOMContentLoaded', () => {
   if (btnGive999 && !btnGive999._wired) {
     btnGive999._wired = true;
     events.on(btnGive999, 'click', () => {
-      resources.wood = 999; resources.stone = 999; resources.gold = 999; resources.tokens = 999;
-      RU_updateResourceUI({ valWood, valStone, valGold, valTokens, valWave }, resources, waveLevel);
+      // Give resources with events (shows notifications)
+      const gains = [
+        { resource: 'wood', amount: 9999 },
+        { resource: 'stone', amount: 9999 },
+        { resource: 'gold', amount: 9999 },
+        { resource: 'tokens', amount: 9999 }
+      ];
+      
+      for (const { resource, amount } of gains) {
+        const before = resources[resource];
+        resources[resource] = Math.min(250000, resources[resource] + amount);
+        const actualGain = resources[resource] - before;
+        
+        if (actualGain > 0) {
+          eventBus.emit(GameEvents.RESOURCE_GAIN, {
+            resource,
+            amount: actualGain,
+            total: resources[resource],
+            source: 'admin'
+          });
+        }
+      }
     });
   }
   function spawnNatureNodeAt(kind, wx, wy) {
@@ -2009,7 +4148,7 @@ window.addEventListener('DOMContentLoaded', () => {
         }
         localStorage.removeItem(SAVE_LIST_KEY);
         
-        console.log(`[Admin] ✅ Cleared ${cleared} saved game(s)`);
+        debug(`[Admin] ✅ Cleared ${cleared} saved game(s)`);
         alert(`✅ Successfully cleared ${cleared} saved game(s)!`);
         
         // Refresh save dropdown if available
@@ -2017,46 +4156,50 @@ window.addEventListener('DOMContentLoaded', () => {
           guard(() => SaveSys.populateSaveSelect(selectSave), 'save:populate');
         }
       } catch (e) {
-        console.error('[Admin] Failed to clear saves:', e);
+        error('[Admin] Failed to clear saves:', e);
         alert(`❌ Error clearing saves: ${e.message}`);
       }
     });
   }
 
   // Zombie Placement System
-  let zombieSpawnMode = null; // null, 'base', or 'stash'
+  let zombieSpawnMode = null; // null, 'player', or 'stash'
   let zombieGhost = null;
 
   function createZombieGhost(zombieClass) {
     const ghost = document.createElement('div');
-    ghost.className = 'zombie-ghost';
+    ghost.id = 'zombie-ghost';
     ghost.style.position = 'absolute';
-    ghost.style.width = '80px';
-    ghost.style.height = '80px';
+    ghost.style.width = '42px'; // Match actual zombie size (ZOMBIE_SIZE = 42)
+    ghost.style.height = '42px';
     ghost.style.pointerEvents = 'none';
     ghost.style.zIndex = '99'; // Above everything
     ghost.style.opacity = '0.7';
-    ghost.style.border = '3px solid ' + (zombieClass === 'base' ? '#ffff00' : '#00ffff'); // Yellow for base, cyan for stash
+    ghost.style.border = '3px solid ' + (zombieClass === 'player' ? '#ffff00' : '#00ffff'); // Yellow for player, cyan for stash
     ghost.style.borderRadius = '50%';
     ghost.style.backgroundColor = 'rgba(0, 0, 0, 0.3)';
-    ghost.style.backgroundImage = `url('EXAMPLE%20CODE/zombies/zombie-green-t0-base.svg')`;
-    ghost.style.backgroundSize = '60px 60px';
+    // Show correct tier: T2 for player, T1 for stash
+    const tier = zombieClass === 'player' ? 2 : 1;
+    ghost.style.backgroundImage = `url('assets/zombies/green/zombie-green-t${tier}-base.svg')`;
+    ghost.style.backgroundSize = '100% 100%'; // Fill container exactly
     ghost.style.backgroundRepeat = 'no-repeat';
     ghost.style.backgroundPosition = 'center';
     ghost.style.display = 'none';
-    ghost.style.boxShadow = '0 0 20px ' + (zombieClass === 'base' ? '#ffff00' : '#00ffff');
+    ghost.style.boxShadow = '0 0 20px ' + (zombieClass === 'player' ? '#ffff00' : '#00ffff');
     
-    // Add label
+    // Add label with tier info
     const label = document.createElement('div');
-    label.textContent = zombieClass === 'base' ? 'BASE ZOMBIE' : 'STASH ZOMBIE';
+    const className = zombieClass === 'player' ? 'PLAYER' : 'STASH';
+    label.textContent = `${className} ZOMBIE (T${tier})`;
     label.style.position = 'absolute';
     label.style.bottom = '-20px';
     label.style.left = '50%';
     label.style.transform = 'translateX(-50%)';
-    label.style.fontSize = '10px';
-    label.style.color = '#fff';
-    label.style.textShadow = '0 0 4px #000';
     label.style.whiteSpace = 'nowrap';
+    label.style.color = zombieClass === 'player' ? '#ffff00' : '#00ffff';
+    label.style.fontWeight = 'bold';
+    label.style.fontSize = '12px';
+    label.style.textShadow = '0 0 4px #000';
     ghost.appendChild(label);
     
     gameMap.appendChild(ghost);
@@ -2073,27 +4216,27 @@ window.addEventListener('DOMContentLoaded', () => {
     zombieGhost = createZombieGhost(zombieClass);
     
     // Activate button
-    if (zombieClass === 'base' && btnSpawnBaseZombie) {
+    if (zombieClass === 'player' && btnSpawnBaseZombie) {
       btnSpawnBaseZombie.classList.add('active');
     } else if (zombieClass === 'stash' && btnSpawnStashZombie) {
       btnSpawnStashZombie.classList.add('active');
     }
     
-    console.log(`[Zombie] Spawn mode activated: ${zombieClass}`);
+    debug(`[Zombie] Spawn mode activated: ${zombieClass}`);
   }
 
   function endZombieSpawnMode() {
-    if (zombieGhost) {
-      zombieGhost.remove();
-      zombieGhost = null;
+    if (zombieGhost && zombieGhost.parentElement) {
+      zombieGhost.parentElement.removeChild(zombieGhost);
     }
+    zombieGhost = null;
     
     // Deactivate buttons
     if (btnSpawnBaseZombie) btnSpawnBaseZombie.classList.remove('active');
     if (btnSpawnStashZombie) btnSpawnStashZombie.classList.remove('active');
     
     if (zombieSpawnMode) {
-      console.log(`[Zombie] Spawn mode deactivated: ${zombieSpawnMode}`);
+      debug(`[Zombie] Spawn mode deactivated: ${zombieSpawnMode}`);
     }
     zombieSpawnMode = null;
   }
@@ -2105,9 +4248,9 @@ window.addEventListener('DOMContentLoaded', () => {
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
     
-    zombieGhost.style.left = `${mouseX - 40}px`;
-    zombieGhost.style.top = `${mouseY - 40}px`;
     zombieGhost.style.display = 'block';
+    zombieGhost.style.left = `${mouseX - 21}px`; // Center 42px ghost (42/2 = 21)
+    zombieGhost.style.top = `${mouseY - 21}px`;
   }
 
   function spawnZombieAtMouse(e) {
@@ -2121,25 +4264,29 @@ window.addEventListener('DOMContentLoaded', () => {
     const worldSpawnX = worldX + mouseX;
     const worldSpawnY = worldY + mouseY;
     
-    // Spawn zombie
-    const eid = ZombieSystem.spawnZombie(worldSpawnX, worldSpawnY, zombieSpawnMode);
-    console.log(`[Zombie] Spawned ${zombieSpawnMode} zombie at world (${worldSpawnX.toFixed(0)}, ${worldSpawnY.toFixed(0)}) - eid=${eid}`);
+    // Spawn zombie with proper tier and color
+    // Player zombies: T2 green, Stash zombies: T1 green (default wave zombies)
+    const color = 'green';
+    const tier = zombieSpawnMode === 'player' ? 2 : 1;
+    const eid = ZombieSystem.spawnZombie(worldSpawnX, worldSpawnY, zombieSpawnMode, color, tier);
+    
+    const className = zombieSpawnMode === 'player' ? 'player zombie' : 'stash zombie';
+    console.log(`[Zombie] Spawned ${className} (T${tier} ${color}) at world (${worldSpawnX.toFixed(0)}, ${worldSpawnY.toFixed(0)}) - eid=${eid}`);
     
     // Rebuild collision hash to include the new zombie
     rebuildCollisionHash();
-    console.log('[Zombie] Rebuilt collision hash');
     
-    // End spawn mode
-    endZombieSpawnMode();
+    // Optionally keep spawn mode active for continuous spawning
+    // endZombieSpawnMode(); // Uncomment to auto-exit after one spawn
   }
 
   // Wire up zombie spawn buttons
   if (btnSpawnBaseZombie) {
     btnSpawnBaseZombie.addEventListener('click', () => {
-      if (zombieSpawnMode === 'base') {
+      if (zombieSpawnMode === 'player') {
         endZombieSpawnMode();
       } else {
-        startZombieSpawnMode('base');
+        startZombieSpawnMode('player');
       }
     });
   }

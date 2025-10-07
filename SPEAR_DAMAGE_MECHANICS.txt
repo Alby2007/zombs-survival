@@ -1,0 +1,70 @@
+SPEAR/MELEE DAMAGE MECHANICS
+============================
+
+Source: the-new-ZOMBS.io-main/src/server/Entities/
+
+HOW DAMAGE WORKS:
+================
+
+1. PLAYER HITS (GamePlayer.js, line 51-76):
+   - Player calls hit(entity, degree) when attacking
+   - For zombies: calls entity.hit(this)
+   - Single target only - no sweep/AOE
+
+2. ZOMBIE TAKES DAMAGE (Zombie.js, line 94-104):
+   ```javascript
+   hit(entity) {
+     this.health -= entity.weaponData().DamageToZombies[entity.weaponTier - 1];
+     this.lastDamagedTick = SERVER_DATA.TICK;
+     entity.lastDamageTick = SERVER_DATA.TICK;
+     entity.lastDamageTarget = this.uid;
+     if (this.health < 0) {
+       entity.score += this.maxHealth;
+       entity.gold += this.maxHealth / 100;
+       Util.removeEntity(this.uid);
+     }
+   }
+   ```
+
+KEY FINDINGS:
+=============
+
+❌ NO SWEEP DAMAGE
+   - Spear hits ONE zombie at a time
+   - No area-of-effect (AOE) for melee weapons
+   - Each hit targets a single entity
+
+✅ DAMAGE CALCULATION
+   - Damage = weaponData().DamageToZombies[weaponTier - 1]
+   - Uses weapon tier to index damage array
+   - Example: Spear T1 = 30 damage, Spear T2 = 80 damage
+
+✅ REWARDS ON KILL
+   - Score += zombie.maxHealth
+   - Gold += zombie.maxHealth / 100
+   - Zombie is removed from game
+
+COMPARISON TO BOMB:
+===================
+
+Bomb (from shopPrices.js):
+- ProjectileAoe: [true, true, true, ...] for all tiers
+- ProjectileAoeRadius: [50, 50, 50, ...] 
+- Has AOE damage in 50px radius
+
+Spear:
+- No AOE properties
+- Single-target melee weapon
+- Fast attack speed (250ms) compensates for single-target
+
+IMPLEMENTATION NOTES:
+=====================
+
+If you want to add sweep damage to spear:
+1. Would need to check for multiple zombies in range
+2. Apply damage to all zombies within arc/radius
+3. Consider balance - spear already has fastest attack speed (4 hits/sec)
+4. Could reduce per-target damage if hitting multiple
+
+Current design: Spear = fast single-target DPS
+Alternative: Could make it hit all enemies in front arc (like a sweep)

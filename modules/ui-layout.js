@@ -19,7 +19,6 @@ export function initUILayout(ctx = {}) {
     healthbarFill,
     healthbarLabel,
     healthbarBg,
-    getMode,
     setMode,
     isStashPlaced,
     canPlace,
@@ -28,7 +27,7 @@ export function initUILayout(ctx = {}) {
   function updateTimebarSizeAndPos() {
     if (!timebar) return;
     const tileSize = tileSizeRef();
-    const totalW = Math.max(3, 3 * tileSize);
+    const totalW = Math.max(10, Math.round(3.0 * tileSize));
     const h = Math.max(8, Math.round(tileSize * 0.32));
     const minimapLeft = 12;
     const gap = Math.max(14, Math.round(tileSize * 0.5));

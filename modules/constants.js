@@ -5,16 +5,16 @@
 // WORLD CONFIGURATION
 // ============================================================================
 
-/** World dimensions in tiles (accounts for 12-tile grass texture horizontal offset) - DOUBLED */
-export const WORLD_COLS = 792;  // Horizontal boundary (768 + 24 tile texture offset for doubled size)
-export const WORLD_ROWS = 768;  // Vertical boundary - DOUBLED
+/** World dimensions in tiles - expanded for larger gameplay area */
+export const WORLD_COLS = 850;  // Horizontal boundary
+export const WORLD_ROWS = 850;  // Vertical boundary
 
 /** Tile size in pixels (fixed for parity with game.js) */
 export const TILE_SIZE = 40;
 
 /** World dimensions in pixels (calculated) */
-export const WORLD_WIDTH_PX = WORLD_COLS * TILE_SIZE;  // 16320px
-export const WORLD_HEIGHT_PX = WORLD_ROWS * TILE_SIZE; // 16320px
+export const WORLD_WIDTH_PX = WORLD_COLS * TILE_SIZE;  // 34000px
+export const WORLD_HEIGHT_PX = WORLD_ROWS * TILE_SIZE; // 34000px
 
 /** Viewport configuration */
 export const TARGET_COLS = 40;  // Target visible columns
@@ -50,9 +50,9 @@ export const STONE_CORE_FACTOR = 0.28; // ~28% of stone sprite size as solid cor
 /** Physical scale multiplier for nature collision cores */
 export const CORE_PHYSICAL_SCALE = 1.25;
 
-/** Nature node grid configuration for procedural spawning (doubled for 2x map) */
-export const NATURE_GRID_COLS = 10;  // Doubled from 5
-export const NATURE_GRID_ROWS = 8;   // Doubled from 4
+/** Nature node grid configuration for procedural spawning (scales with world size) */
+export const NATURE_GRID_COLS = 11;  // Scaled for 850-tile world (was 10 for 792)
+export const NATURE_GRID_ROWS = 11;  // Scaled for 850-tile world (was 8 for 768)
 export const TREES_PER_CELL = 15;    // Trees per grid cell
 export const STONES_PER_CELL = 20;   // Stones per grid cell
 export const NATURE_PAD_PCT = 0.08; // Padding from cell edges (8%)

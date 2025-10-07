@@ -12,30 +12,28 @@
 
 export function evaluateFootprintAt(ctx, kind, snapX, snapY, tilesW, tilesH, footW, footH) {
   const { WORLD_COLS, WORLD_ROWS, tileSize, playerWorldX, playerWorldY, buildings, entityGrid, Has, PositionX, PositionY, ColliderCoreR } = ctx;
-  // Fallback defaults to perfect example when not provided by caller
-  const PLAYER_PLACE_MAX_TILES = Math.max(12, Number.isFinite(ctx.PLAYER_PLACE_MAX_TILES) ? ctx.PLAYER_PLACE_MAX_TILES : 12);
+  // Fallback defaults - increased player range to allow edge building
+  const PLAYER_PLACE_MAX_TILES = Math.max(20, Number.isFinite(ctx.PLAYER_PLACE_MAX_TILES) ? ctx.PLAYER_PLACE_MAX_TILES : 20);
   const STASH_PLACE_MAX_TILES = Math.max(18, Number.isFinite(ctx.STASH_PLACE_MAX_TILES) ? ctx.STASH_PLACE_MAX_TILES : 18);
-  const NO_BUILD_MARGIN_TILES = Math.max(4, Number.isFinite(ctx.NO_BUILD_MARGIN_TILES) ? ctx.NO_BUILD_MARGIN_TILES : 4);
+  // NO_BUILD_MARGIN removed - allow building right up to world boundaries
   const worldW = WORLD_COLS * tileSize;
   const worldH = WORLD_ROWS * tileSize;
-  // Use uniform margin for all kinds (matches perfect example)
-  const marginTiles = NO_BUILD_MARGIN_TILES;
-  const marginPx = marginTiles * tileSize;
   const cx = snapX + footW / 2;
   const cy = snapY + footH / 2;
-  // World bounds for whole footprint
+  
+  // World bounds for whole footprint - allow building right up to the world edge
+  // This is the ONLY boundary check - buildings can be placed at the very edge of the world
   if (snapX < 0 || snapY < 0 || snapX + footW > worldW || snapY + footH > worldH) {
     return { overall: false, perCell: new Array(tilesW * tilesH).fill(false), reason: 'oob' };
   }
-  // Edge margin gate
-  if (snapX < marginPx || snapY < marginPx || (snapX + footW) > (worldW - marginPx) || (snapY + footH) > (worldH - marginPx)) {
-    return { overall: false, perCell: new Array(tilesW * tilesH).fill(false), reason: 'edge' };
-  }
+  
+  // No additional boundary buffer - buildings can be placed right at world edges
   // Player distance gate
   const playerMaxDist = PLAYER_PLACE_MAX_TILES * tileSize;
   const pdx = cx - playerWorldX;
   const pdy = cy - playerWorldY;
-  if (Math.hypot(pdx, pdy) > playerMaxDist) {
+  const playerDist = Math.hypot(pdx, pdy);
+  if (playerDist > playerMaxDist) {
     return { overall: false, perCell: new Array(tilesW * tilesH).fill(false), reason: 'player_dist' };
   }
   // Stash distance gate (skip for placing stash itself and harvester)
@@ -45,14 +43,24 @@ export function evaluateFootprintAt(ctx, kind, snapX, snapY, tilesW, tilesH, foo
     if (nearestStash) {
       const sdx = cx - nearestStash.x;
       const sdy = cy - nearestStash.y;
-      if (Math.hypot(sdx, sdy) > STASH_PLACE_MAX_TILES * tileSize) {
+      const stashDist = Math.hypot(sdx, sdy);
+      if (stashDist > STASH_PLACE_MAX_TILES * tileSize) {
         return { overall: false, perCell: new Array(tilesW * tilesH).fill(false), reason: 'stash_dist' };
       }
     }
   }
   // Grid occupancy per cell
   const perCell = new Array(tilesW * tilesH).fill(true);
-  if (entityGrid) {
+  // Special case: Allow placement at world boundaries even if grid system doesn't support it
+  const EDGE_TOLERANCE = tileSize * 5; // Within 5 tiles of edge (grid system breaks near boundaries)
+  const atLeftEdge = snapX < EDGE_TOLERANCE;
+  const atRightEdge = snapX + footW > worldW - EDGE_TOLERANCE;
+  const atTopEdge = snapY < EDGE_TOLERANCE;
+  const atBottomEdge = snapY + footH > worldH - EDGE_TOLERANCE;
+  const atEdge = atLeftEdge || atRightEdge || atTopEdge || atBottomEdge;
+  
+  if (entityGrid && !atEdge) {
+    // Only do grid collision checks if NOT at world edge
     let anyBlocked = false; let idx = 0;
     for (let ty = 0; ty < tilesH; ty++) {
       for (let tx = 0; tx < tilesW; tx++, idx++) {

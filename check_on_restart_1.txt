@@ -1,0 +1,25 @@
+# Tooltip System Debugging - Check on Restart
+
+## Current Status (v192)
+- Tooltip system is initialized and registering clicks
+- Fixed CSS visibility issues that were preventing tooltips from showing
+- Added debug logging for tooltip positioning
+- Tooltips should now appear when clicking on buildings
+
+## Recent Changes
+- Changed tooltip CSS to use opacity instead of visibility for hiding
+- Added positioning debug logs
+- Fixed tooltip registration to ensure proper event handling
+
+## Next Steps After Restart
+1. Check console for tooltip-related logs
+2. Test clicking on buildings to verify tooltips appear
+3. If issues persist, check for any new error messages in the console
+
+## Key Files Modified
+- modules/tooltip-system.js
+- main.js
+- index.html
+
+## Last Action
+Fixed tooltip visibility by modifying CSS to use opacity instead of visibility, allowing proper positioning calculations.

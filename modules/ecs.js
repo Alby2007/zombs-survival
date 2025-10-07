@@ -9,6 +9,7 @@ export const Has = {
   Harvestable: new Set(),
   Type: new Set(),
   Tower: new Set(), // Towers that need targeting
+  Building: new Set(), // All placed buildings (for resource generation, etc.)
 };
 
 // Component data storage - Maps for proper garbage collection
@@ -26,6 +27,14 @@ export const TowerTargetEid = new Map(); // Target zombie entity ID
 export const TowerTargetX = new Map(); // Target zombie X position
 export const TowerTargetY = new Map(); // Target zombie Y position
 export const TowerHeadEl = new Map(); // Reference to tower head sprite element
+export const TowerHeadBaseTransform = new Map(); // Preserve initial transform string
+// Building health components
+export const BuildingHealth = new Map(); // Current health
+export const BuildingMaxHealth = new Map(); // Max health
+export const BuildingHealthBarEl = new Map(); // Health bar DOM element
+export const BuildingLastRegenTime = new Map(); // Last time health regenerated
+export const BuildingTier = new Map(); // Current tier (1-9)
+export const BuildingYaw = new Map(); // Building rotation in degrees (0, 90, 180, 270)
 
 let _nextEid = 1;
 const _freedEids = [];
@@ -44,19 +53,24 @@ export function ecsDestroyEntity(eid) {
   Has.Tower.delete(eid);
 
   PositionX.delete(eid);
-  PositionY.delete(eid);
   SpriteEl.delete(eid);
   SpriteType.delete(eid);
   ColliderCoreR.delete(eid);
   HarvestableHits.delete(eid);
   HarvestableYieldKind.delete(eid);
-  HarvestableYieldPerHit.delete(eid);
-  TypeKind.delete(eid);
-  // Clear tower targeting components
+  Has.Harvestable.delete(eid);
+  Has.Type.delete(eid);
+  Has.Tower.delete(eid);
+  Has.Building.delete(eid);
   TowerTargetEid.delete(eid);
   TowerTargetX.delete(eid);
   TowerTargetY.delete(eid);
   TowerHeadEl.delete(eid);
+  TowerHeadBaseTransform.delete(eid);
+  BuildingHealth.delete(eid);
+  BuildingMaxHealth.delete(eid);
+  BuildingHealthBarEl.delete(eid);
+  BuildingLastRegenTime.delete(eid);
 
   // Add entity ID back to pool for reuse
   _freedEids.push(eid);

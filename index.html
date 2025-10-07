@@ -5,9 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Zombs Survival</title>
     <link rel="icon" type="image/svg+xml" href="assets/icon/zombie-boss-t1-base.svg">
-    <link rel="stylesheet" href="styles.v4.css?v=14">
+    <link rel="stylesheet" href="styles.v4.css?v=20">
 </head>
 <body class="landing-active">
+    <!-- Asset Loading Screen -->
+    <div id="loading-screen" style="position: fixed; inset: 0; background: #1a1a1a; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 99999; font-family: system-ui, sans-serif;">
+        <div style="text-align: center;">
+            <h1 style="color: #4CAF50; font-size: 48px; margin-bottom: 20px; text-shadow: 0 2px 4px rgba(0,0,0,0.5);">🧟 Zombs Campaign</h1>
+            <div style="width: 400px; height: 8px; background: #333; border-radius: 4px; overflow: hidden; margin: 20px 0;">
+                <div id="loading-progress" style="width: 0%; height: 100%; background: linear-gradient(90deg, #4CAF50, #8BC34A); transition: width 0.3s ease;"></div>
+            </div>
+            <p id="loading-text" style="color: #999; font-size: 16px; margin-top: 10px;">Loading assets...</p>
+            <p id="loading-percent" style="color: #4CAF50; font-size: 24px; font-weight: bold; margin-top: 5px;">0%</p>
+        </div>
+    </div>
     <div class="game-container">
         <div class="game-map">
             <div class="tiles" id="tiles"></div>
@@ -39,6 +50,7 @@
             <!-- Minimap -->
             <div id="minimap" aria-hidden="true">
                 <div id="minimap-dot" aria-hidden="true"></div>
+                <div id="minimap-stash" aria-hidden="true" style="display: none;"></div>
             </div>
             <!-- Time Bar Background (behind) -->
             <div id="timebar-bg" aria-hidden="true"></div>
@@ -88,7 +100,7 @@
             <!-- Admin Console (dev only) -->
             <div id="admin-console" role="group" aria-label="Admin Console">
                 <button id="btn-pause-time" title="Pause/Resume Time">Pause Time</button>
-                <button id="btn-give-999" title="Give 999 Wood/Stone/Gold">Give 999</button>
+                <button id="btn-give-999" title="Give 9999 Wood/Stone/Gold">Give 9999</button>
                 <button id="btn-place-tree" title="Place Tree (admin)">Place Tree</button>
                 <button id="btn-place-stone" title="Place Stone (admin)">Place Stone</button>
                 <button id="btn-spawn-base-zombie" title="Spawn Base Zombie (targets player)">🧟 Base</button>
@@ -134,7 +146,9 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Wall</div>
                         <div class="tip-sub">tier I Building</div>
-                        <p class="tip-body">Blocks enemies from reaching your towers</p>
++
+
+                        <p class="tip-body">Defensive structure with 150 HP. Hold LMB to place multiple walls quickly.</p>
                         <p class="tip-body"><span class="cost cost-wood">2 wood</span></p>
                     </div>
                 </div>
@@ -142,14 +156,16 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Door</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="door">0/15</div>
                         <p class="tip-body">allows you to enter and exit your base</p>
-                        <p class="tip-body"><span class="cost cost-wood">5 wood</span>, <span class="cost cost-stone">5 stone</span></p>
+                        <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
                 </div>
                 <div class="build-slot slowtrap" aria-hidden="true" title="Slow Trap">
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Slow Trap</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="slowtrap">0/6</div>
                         <p class="tip-body">Slows enemies from entering your base</p>
                         <p class="tip-body"><span class="cost cost-wood">5 wood</span>, <span class="cost cost-stone">5 stone</span></p>
                     </div>
@@ -159,22 +175,25 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Crafting Table</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="crafting">0/1</div>
                         <p class="tip-body">An area to craft advanced items!</p>
-                        <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">5 stone</span></p>
+                        <p class="tip-body"><span class="cost cost-wood">20 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
                 </div>
                 <div class="build-slot arrow" aria-hidden="true" title="Arrow Tower">
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Arrow Tower</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="arrow">0/4</div>
                         <p class="tip-body">Single target, fast firing tower</p>
-                        <p class="tip-body"><span class="cost cost-wood">5 wood</span>, <span class="cost cost-stone">5 stone</span></p>
+                        <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
                 </div>
                 <div class="build-slot cannon" aria-hidden="true" title="Cannon Tower">
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Cannon Tower</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="cannon">0/4</div>
                         <p class="tip-body">Area of effect damage, slow firing tower</p>
                         <p class="tip-body"><span class="cost cost-wood">15 wood</span>, <span class="cost cost-stone">15 stone</span></p>
                     </div>
@@ -183,6 +202,7 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Melee Tower</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="melee">0/4</div>
                         <p class="tip-body">High Damage, single target, close-range directional tower</p>
                         <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
@@ -191,6 +211,7 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Bomb Tower</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="bomb">0/4</div>
                         <p class="tip-body">Large area of affect damage, veryslow firing tower</p>
                         <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
@@ -199,6 +220,7 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Mage Tower</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="mage">0/4</div>
                         <p class="tip-body">Multiple projectile, short range, fast firing tower.</p>
                         <p class="tip-body"><span class="cost cost-wood">15 wood</span>, <span class="cost cost-stone">15 stone</span></p>
                     </div>
@@ -207,8 +229,9 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Gold Mine</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="goldmine">0/8</div>
                         <p class="tip-body">Generates gold every second, upgrade to generate more gold!</p>
-                        <p class="tip-body"><span class="cost cost-wood">5 wood</span>, <span class="cost cost-stone">5 stone</span></p>
+                        <p class="tip-body"><span class="cost cost-wood">10 wood</span>, <span class="cost cost-stone">10 stone</span></p>
                     </div>
                 </div>
                 <!-- Gold Stash remains last -->
@@ -216,6 +239,7 @@
                     <div class="build-tooltip" role="tooltip">
                         <div class="tip-title">Gold Stash</div>
                         <div class="tip-sub">tier I Building</div>
+                        <div class="tip-counter" data-kind="stash">0/1</div>
                         <p class="tip-body">Establishes your base and holds your gold. Protect this!</p>
                         <p class="tip-body">Free</p>
                     </div>
@@ -223,6 +247,6 @@
             </div>
         </div>
     </div>
-    <script type="module" src="main.js?v=1"></script>
+    <script type="module" src="main.js?v=453"></script>
   </body>
 </html>
