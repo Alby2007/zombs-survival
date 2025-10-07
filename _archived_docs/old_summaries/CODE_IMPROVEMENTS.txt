@@ -1,0 +1,245 @@
+================================================================================
+ZOMBS CAMPAIGN - CODE IMPROVEMENTS ROADMAP
+Generated: 2025-09-30
+================================================================================
+
+🔴 CRITICAL - STABILITY ISSUES
+================================================================================
+
+1. MEMORY LEAK IN ECS COMPONENT ARRAYS
+   Location: modules/ecs.js
+   Issue: Arrays (PositionX, ColliderCoreR, etc.) grow indefinitely as entity 
+          IDs increment without recycling
+   Impact: Memory usage grows continuously during gameplay
+   Fix: Convert arrays to Maps for proper garbage collection
+   
+   Current:
+   export const PositionX = [];
+   
+   Better:
+   export const PositionX = new Map();
+   // Usage: PositionX.set(eid, x) / PositionX.get(eid)
+
+2. MISSING NULL CHECKS IN COLLISION RESOLUTION
+   Location: app.js line 1027-1028 (resolveSoftCollisions)
+   Issue: TypeKind[eid] can be undefined, causing silent failures
+   Risk: Collision system may fail unexpectedly
+   Fix: Add defensive checks before accessing TypeKind
+   
+   Add:
+   const kind = TypeKind[eid];
+   if (!kind) continue; // Skip entities without type
+
+3. SILENT TRY-CATCH BLOCKS
+   Location: Throughout app.js (lines 62, 75, 99, 100, 757, 763, etc.)
+   Issue: Errors are silently swallowed without logging
+   Risk: Hard to debug production issues
+   Fix: Add console.warn() in catch blocks
+   
+   Bad:
+   try { window.__DEV__ = LOGGER_DEV; } catch {}
+   
+   Better:
+   try { window.__DEV__ = LOGGER_DEV; } catch (e) { console.warn('[Init]', e); }
+
+================================================================================
+🟡 HIGH PRIORITY - MAINTAINABILITY
+================================================================================
+
+4. GIANT MONOLITHIC app.js (1298 LINES)
+   Issue: Too many responsibilities in one file
+   Impact: Hard to navigate, test, and maintain
+   Recommend: Extract into focused modules:
+   
+   - modules/world-state.js    - Game state variables and initialization
+   - modules/entity-spawner.js - spawnNatureNodes, spawnTreeAt, placeEntity
+   - modules/collision.js      - resolveSoftCollisions, collision logic
+   - modules/camera.js         - clampCamera, camera positioning
+   
+   Benefits:
+   - Easier testing
+   - Better code organization
+   - Reduced merge conflicts
+   - Improved IDE performance
+
+5. MAGIC NUMBERS SCATTERED
+   Location: Throughout codebase
+   Issue: Hard-coded values make tuning difficult
+   
+   Examples:
+   - Line 707: * 0.35 (collision factor)
+   - Line 950: tileSize * 2 (tree spacing)
+   - Line 1030: 0.12 (penetration allowance)
+   
+   Fix: Create modules/constants.js:
+   export const WORLD = {
+     COLS: 408,
+     ROWS: 408,
+     TILE_SIZE: 40,
+     BUFFER: 5,
+   };
+   export const PLAYER = {
+     CORE_R: 18,
+     BASE_SPEED: 280,
+   };
+   export const COLLISION = {
+     NATURE_PENETRATION: 0.12,
+     BUILDING_COLLISION_FACTOR: 0.35,
+   };
+
+6. INCONSISTENT ERROR HANDLING
+   Issue: Mix of guardCall(), guard(), and raw try-catch
+   Impact: Unpredictable error behavior
+   Fix: Standardize on guard() for all risky operations
+   
+   Guidelines:
+   - Use guard() for inline safety checks
+   - Use guardCall() for method calls on potentially null objects
+   - Avoid raw try-catch except for specific error handling needs
+
+================================================================================
+🟢 MEDIUM PRIORITY - CODE QUALITY
+================================================================================
+
+7. DUPLICATE CODE IN SAVE/LOAD
+   Location: app.js lines 833-843 and 846-856
+   Issue: Camera centering code duplicated
+   Fix: Extract to function:
+   
+   function centerCameraOnPlayer() {
+     const viewW = gameMap.clientWidth;
+     const viewH = gameMap.clientHeight;
+     worldX = playerWorldX - viewW / 2;
+     worldY = playerWorldY - viewH / 2;
+     clampCamera();
+     if (entitiesEl) {
+       const tx = Math.round(-worldX);
+       const ty = Math.round(-worldY);
+       entitiesEl.style.transform = `translate(${tx}px, ${ty}px)`;
+     }
+   }
+
+8. TYPE SAFETY MISSING
+   Issue: No JSDoc comments for complex functions
+   Impact: Poor IDE autocomplete, unclear function contracts
+   Fix: Add JSDoc to all public functions:
+   
+   /**
+    * Place a building entity in the world
+    * @param {string} kind - Building type (wall, tower, stash, etc.)
+    * @param {number} x - World x coordinate in pixels
+    * @param {number} y - World y coordinate in pixels
+    * @param {number} [yawDeg=0] - Rotation in degrees
+    */
+   function placeEntity(kind, x, y, yawDeg = 0) {
+
+9. DOM QUERY INEFFICIENCY
+   Location: app.js line 382-383
+   Issue: Repeated querySelector in hot path (getEquippedItem)
+   Impact: Minor performance hit during every frame
+   Fix: Cache inventory slots at module level
+   
+   // At module level:
+   let inventorySlots = null;
+   function getInventorySlots() {
+     if (!inventorySlots) {
+       inventorySlots = inventory?.querySelectorAll('.inv-slot');
+     }
+     return inventorySlots;
+   }
+
+10. MISSING INPUT VALIDATION IN SAVE SYSTEM
+    Location: modules/save-system.js
+    Issue: No validation on save names
+    Risk: localStorage injection, crashes from special characters
+    Fix: Add validation:
+    
+    function saveGame(name) {
+      if (!name || typeof name !== 'string') return false;
+      if (name.length > 50) return false; // Max length
+      if (!/^[a-zA-Z0-9_-]+$/.test(name)) return false; // Safe chars only
+      // ... rest of save logic
+    }
+
+================================================================================
+🔵 LOW PRIORITY - NICE TO HAVE
+================================================================================
+
+11. CONSTANTS ORGANIZATION
+    Create modules/constants.js for all magic numbers
+    Benefits: Easy tweaking, better game balance testing
+
+12. EVENT LISTENER MEMORY MANAGEMENT
+    Issue: No cleanup mechanism for event listeners
+    Fix: Track listeners for proper cleanup
+    
+    const listeners = new Map();
+    function addTrackedListener(el, event, handler) {
+      el.addEventListener(event, handler);
+      if (!listeners.has(el)) listeners.set(el, []);
+      listeners.get(el).push({ event, handler });
+    }
+    
+    function cleanupListeners() {
+      for (const [el, handlers] of listeners) {
+        for (const {event, handler} of handlers) {
+          el.removeEventListener(event, handler);
+        }
+      }
+      listeners.clear();
+    }
+
+13. PERFORMANCE MONITORING
+    Add basic FPS counter and frame budget tracking
+    Log slow frames in DEV mode for optimization
+    
+    let lastFrameTime = 0;
+    let frameCount = 0;
+    let fps = 0;
+    
+    function trackPerformance(now) {
+      frameCount++;
+      if (now - lastFrameTime >= 1000) {
+        fps = frameCount;
+        frameCount = 0;
+        lastFrameTime = now;
+        if (DEV && fps < 50) {
+          console.warn('[Perf] Low FPS:', fps);
+        }
+      }
+    }
+
+================================================================================
+ACTION PLAN PRIORITY
+================================================================================
+
+WEEK 1: CRITICAL FIXES ✅ COMPLETED
+✓ Fix #1: Convert ECS arrays to Maps
+✓ Fix #2: Add null checks in collision
+✓ Fix #3: Improve error logging
+
+WEEK 2: REFACTORING ✅ COMPLETED
+✓ Fix #4: Split app.js into modules
+✓ Fix #7: Remove duplicate code
+
+WEEK 3: POLISH ✅ COMPLETED
+✓ Fix #8: Add JSDoc for type safety
+✓ Fix #9: Cache DOM queries for performance
+✓ Fix #10: Add input validation to save system
+
+WEEK 4: OPTIMIZATION
+- Fixes #11-13: Constants, event cleanup, performance monitoring
+
+================================================================================
+NOTES
+================================================================================
+
+- Test each fix independently before moving to the next
+- Run the game after each major change to ensure stability
+- Keep git commits small and focused per fix
+- Update this file as fixes are completed
+- Add new issues as they're discovered
+
+================================================================================
+END OF DOCUMENT
+================================================================================
