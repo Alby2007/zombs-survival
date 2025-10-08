@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Clear Saved Games - Zombs Campaign</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 600px;
+      margin: 50px auto;
+      padding: 20px;
+      background: #2a2a2a;
+      color: #fff;
+    }
+    .container {
+      background: #3a3a3a;
+      padding: 30px;
+      border-radius: 8px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    }
+    h1 {
+      color: #ff6b6b;
+      margin-top: 0;
+    }
+    .save-list {
+      background: #2a2a2a;
+      padding: 15px;
+      border-radius: 4px;
+      margin: 20px 0;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    .save-item {
+      padding: 8px;
+      margin: 5px 0;
+      background: #4a4a4a;
+      border-radius: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    button {
+      background: #ff6b6b;
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 16px;
+      transition: background 0.3s;
+    }
+    button:hover {
+      background: #ff5252;
+    }
+    button.secondary {
+      background: #4a4a4a;
+      margin-left: 10px;
+    }
+    button.secondary:hover {
+      background: #5a5a5a;
+    }
+    .status {
+      margin-top: 20px;
+      padding: 15px;
+      border-radius: 4px;
+      display: none;
+    }
+    .status.success {
+      background: #51cf66;
+      color: #000;
+      display: block;
+    }
+    .status.error {
+      background: #ff6b6b;
+      display: block;
+    }
+    .warning {
+      background: #ffd43b;
+      color: #000;
+      padding: 15px;
+      border-radius: 4px;
+      margin-bottom: 20px;
+    }
+    .count {
+      font-weight: bold;
+      color: #ffd43b;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🗑️ Clear Saved Games</h1>
+    <p>This utility will clear all saved games from your browser's localStorage.</p>
+    
+    <div class="warning">
+      ⚠️ <strong>Warning:</strong> This action cannot be undone! All saved games will be permanently deleted.
+    </div>
+    
+    <div id="saveList" class="save-list"></div>
+    
+    <p>Found <span class="count" id="saveCount">0</span> saved game(s)</p>
+    
+    <button onclick="clearAllSaves()">Clear All Saves</button>
+    <button class="secondary" onclick="refreshSaveList()">Refresh List</button>
+    <button class="secondary" onclick="window.location.href='index.html'">Back to Game</button>
+    
+    <div id="status" class="status"></div>
+  </div>
+
+  <script>
+    const SAVE_LIST_KEY = 'zc_save_list';
+    const SAVE_KEY_PREFIX = 'zc_save_';
+
+    function loadSaveList() {
+      try {
+        return JSON.parse(localStorage.getItem(SAVE_LIST_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+
+    function refreshSaveList() {
+      const saveList = loadSaveList();
+      const saveListEl = document.getElementById('saveList');
+      const saveCountEl = document.getElementById('saveCount');
+      
+      saveCountEl.textContent = saveList.length;
+      
+      if (saveList.length === 0) {
+        saveListEl.innerHTML = '<p style="color: #999; text-align: center;">No saved games found</p>';
+        return;
+      }
+      
+      saveListEl.innerHTML = '';
+      for (const name of saveList) {
+        const div = document.createElement('div');
+        div.className = 'save-item';
+        
+        const key = `${SAVE_KEY_PREFIX}${name}`;
+        const data = localStorage.getItem(key);
+        const sizeKB = data ? (data.length / 1024).toFixed(1) : '?';
+        
+        div.innerHTML = `
+          <span>${name}</span>
+          <span style="color: #999;">${sizeKB} KB</span>
+        `;
+        saveListEl.appendChild(div);
+      }
+    }
+
+    function clearAllSaves() {
+      if (!confirm('Are you sure you want to delete ALL saved games? This cannot be undone!')) {
+        return;
+      }
+      
+      try {
+        const saveList = loadSaveList();
+        let cleared = 0;
+        
+        // Remove all save files
+        for (const name of saveList) {
+          const key = `${SAVE_KEY_PREFIX}${name}`;
+          localStorage.removeItem(key);
+          cleared++;
+        }
+        
+        // Remove save list
+        localStorage.removeItem(SAVE_LIST_KEY);
+        
+        // Show success message
+        const statusEl = document.getElementById('status');
+        statusEl.className = 'status success';
+        statusEl.textContent = `✅ Successfully cleared ${cleared} saved game(s)!`;
+        
+        // Refresh the display
+        refreshSaveList();
+        
+        // Auto-hide success message after 5 seconds
+        setTimeout(() => {
+          statusEl.style.display = 'none';
+        }, 5000);
+        
+      } catch (e) {
+        const statusEl = document.getElementById('status');
+        statusEl.className = 'status error';
+        statusEl.textContent = `❌ Error clearing saves: ${e.message}`;
+      }
+    }
+
+    // Load saves on page load
+    refreshSaveList();
+  </script>
+</body>
+</html>

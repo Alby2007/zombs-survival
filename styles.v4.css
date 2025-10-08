@@ -1,0 +1,1217 @@
+/* Tiles container - GPU acceleration and crisp rendering */
+#tiles {
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    image-rendering: -webkit-optimize-contrast;
+    image-rendering: crisp-edges;
+}
+
+/* Individual tiles - prevent subpixel jitter */
+.tile {
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: translateZ(0);
+}
+
+/* Entities container - GPU acceleration and crisp rendering */
+#entities {
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    -webkit-font-smoothing: subpixel-antialiased;
+    image-rendering: -webkit-optimize-contrast;
+    image-rendering: crisp-edges;
+}
+
+/* Nature nodes - prevent subpixel jitter */
+.entity.nature {
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: translateZ(0);
+    /* Only transition opacity - size is controlled by JS for 2-minute growth */
+    transition: opacity 0.3s ease;
+}
+
+/* Border trees have slightly darker tint (non-harvestable) */
+.entity.nature.tree.tree-border {
+    filter: drop-shadow(0 2px 3px rgba(0,0,0,0.35)) brightness(0.85);
+}
+
+/* Regular trees (harvestable) */
+.entity.nature.tree.tree-regular {
+    cursor: crosshair;
+}
+
+/* Regrowing trees have semi-transparent appearance */
+.entity.nature.tree[data-state="regrowing"] {
+    opacity: 0.7;
+}
+
+#build-menu {
+    position: absolute;
+    left: 50%;
+    bottom: 0; /* JS positions below inventory */
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px; /* JS scales with tile size */
+    z-index: 9; /* above TOD overlay, just behind inventory if needed */
+    pointer-events: auto;
+}
+
+#btn-save-game.hud-button,
+#btn-save-game {
+    position: absolute;
+    right: 16px;
+    top: 16px;
+    width: 44px;
+    height: 44px;
+    background: rgba(0, 0, 0, 0.5);
+    color: #fff;
+    border: 2px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    font-size: 22px;
+    text-align: center;
+    line-height: 40px;
+    cursor: pointer;
+    display: none; /* JS toggles */
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    transition: all 0.2s ease;
+    z-index: 100;
+}
+#btn-save-game:hover {
+    background: rgba(0, 0, 0, 0.65);
+    border-color: rgba(255, 255, 255, 0.25);
+    transform: scale(1.05);
+}
+#btn-save-game:active {
+    transform: scale(0.95);
+}
+
+/* Landing Screen overlay */
+#landing-screen {
+    position: absolute;
+    inset: 0;
+    z-index: 10; /* above HUD */
+}
+#landing-screen[hidden] { display: none !important; }
+/* During landing, hide ALL HUD so nothing bleeds through (but keep map tiles visible) */
+body.landing-active #minimap,
+body.landing-active #timebar,
+body.landing-active #timebar-bg,
+body.landing-active #timebar-night,
+body.landing-active #resource-panel,
+body.landing-active #healthbar,
+body.landing-active #healthbar-bg,
+body.landing-active #inventory,
+body.landing-active #build-menu,
+body.landing-active #admin-console,
+body.landing-active #player,
+body.landing-active #crosshair-bounds,
+body.landing-active #debug-hud,
+body.landing-active #debug-bounds,
+body.landing-active #oob-mask,
+body.landing-active #wall-overlay,
+body.landing-active #btn-save-game,
+body.landing-active #tod-overlay {
+    display: none !important;
+}
+/* Ensure the landing overlay itself is visible during landing */
+body.landing-active #landing-screen { display: block !important; }
+#landing-screen .landing-mask {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.25); /* very light black filter over map */
+}
+#landing-dialog {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(92vw, 560px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px 18px;
+    background: rgba(0,0,0,0.4); /* same translucent black as map HUD */
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 8px;
+    color: #fff;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+}
+.landing-title { margin: 0 0 6px 0; font: 700 18px/1.2 system-ui, sans-serif; letter-spacing: 0.5px; }
+.landing-label { font: 12px/1.2 monospace; opacity: 0.85; }
+.landing-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.25);
+    background: rgba(0,0,0,0.35);
+    color: #fff;
+}
+.build-tooltip .cost { color: #fff; }
+.build-tooltip .cost.insufficient { color: #ff5a5a; }
+.landing-actions { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
+.landing-button {
+    padding: 8px 16px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.25);
+    color: #fff;
+    background: rgba(255,255,255,0.08);
+    cursor: pointer;
+}
+.landing-button:hover { background: rgba(255,255,255,0.16); }
+.landing-hint { margin: 6px 0 0 0; font: 12px/1.3 monospace; opacity: 0.85; text-align: center; }
+
+/* Admin Console (dev only) */
+#admin-console {
+    position: absolute;
+    left: 16px; /* align with timebar left */
+    /* Place above timebar with a noticeable but not huge gap */
+    bottom: calc(236px + 48px); /* timebar bottom (236px) + gap (~48px); JS will reposition if tileSize changes */
+    display: grid;
+    grid-template-columns: repeat(2, minmax(120px, auto));
+    gap: 8px 12px; /* row gap, column gap */
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.4); /* same translucent black as map HUDs */
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    z-index: 9;
+}
+#admin-console button {
+    color: #fff;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: 12px/1.2 monospace;
+    cursor: pointer;
+    width: 100%; /* fill grid cell for neat two-column rows */
+}
+#admin-console button:hover {
+    background: rgba(255,255,255,0.16);
+}
+#admin-console button.active {
+    outline: 2px solid rgba(255,255,255,0.75);
+}
+
+/* Build ghost inner sprite: fill footprint with proper proportions */
+#build-ghost .ghost-sprite {
+    background-position: center center;
+    background-repeat: no-repeat;
+}
+
+/* Placed wall entity: let JS set background and sizing */
+.entity.build.wall {
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+}
+
+/* Common sprite composition helpers (apply to placed entities and ghost sprites) */
+.entity.build .sprite-base,
+.bc-ghost-sprite .sprite-base {
+    position: absolute;
+    left: 0; top: 0; right: 0; bottom: 0;
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: cover;
+    z-index: 0;
+}
+.entity.build .sprite-head,
+.bc-ghost-sprite .sprite-head {
+    position: absolute;
+    left: 0; top: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: contain;
+    z-index: 1;
+}
+.head-wrap,
+.bc-ghost-sprite .head-wrap {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+}
+#mode-toggle {
+    appearance: none;
+    border: 0;
+    outline: none;
+    background: transparent;
+    padding: 0;
+    display: inline-block;
+}
+#mode-toggle:focus { outline: none; }
+#mode-toggle .track {
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.35);
+    transition: background-color 0.12s ease-in-out;
+}
+#mode-toggle .knob {
+    position: absolute;
+    left: 50%;
+    width: 70%;
+    height: 40%;
+    border-radius: 4px;
+    transform: translate(-50%, 0);
+    box-shadow: 0 2px 4px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.12);
+    transition: top 0.12s ease-in-out, background-color 0.12s ease-in-out;
+}
+/* Combat (up: blue) */
+#mode-toggle[data-mode="combat"] .track { background: linear-gradient(180deg, rgba(40,120,220,0.55), rgba(20,60,110,0.55)); }
+#mode-toggle[data-mode="combat"] .knob { top: 8%; background: #6fb2ff; }
+/* Build (down: red) */
+#mode-toggle[data-mode="build"] .track { background: linear-gradient(180deg, rgba(220,60,60,0.55), rgba(110,30,30,0.55)); }
+#mode-toggle[data-mode="build"] .knob { top: 52%; background: #ff7a7a; }
+
+/* Build slot selected highlight */
+.build-slot.selected {
+    outline: 2px solid rgba(255, 255, 255, 0.85);
+    outline-offset: -2px;
+    box-shadow: 0 0 8px rgba(255,255,255,0.35);
+}
+
+/* Disabled build slot (e.g., after placing one-time structures like the Stash) */
+.build-slot.disabled {
+    opacity: 0.45;
+    filter: grayscale(1) brightness(0.75);
+    cursor: not-allowed;
+}
+
+/* Resource Panel (above health bar, size and position set by JS) */
+#resource-panel {
+    position: absolute;
+    right: 12px; /* aligned similar to healthbar-bg */
+    bottom: 380px; /* JS overrides */
+    width: 256px; /* JS overrides to 4 tiles total width */
+    height: 138px; /* JS overrides to 2.15 tiles */
+    background: rgba(0, 0, 0, 0.4); /* same translucent black as other HUD boxes */
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    display: grid;
+    grid-template-columns: 1fr 1fr; /* two columns */
+    grid-template-rows: repeat(3, 1fr); /* three rows */
+    gap: 6px 12px; /* row gap, column gap */
+    padding: 8px 10px;
+    color: #fff;
+    z-index: 9;
+    pointer-events: none;
+}
+
+.res-cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between; /* label left, value right */
+    font: 12px/1.3 monospace;
+}
+
+.res-label {
+    opacity: 0.85;
+    letter-spacing: 0.5px;
+}
+
+.res-value {
+    font-weight: 700;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.55);
+}
+
+/* Resource change animations */
+@keyframes resource-flash-gain {
+    0% { background-color: rgba(76, 175, 80, 0); }
+    50% { background-color: rgba(76, 175, 80, 0.3); }
+    100% { background-color: rgba(76, 175, 80, 0); }
+}
+
+@keyframes resource-flash-loss {
+    0% { background-color: rgba(244, 67, 54, 0); }
+    50% { background-color: rgba(244, 67, 54, 0.3); }
+    100% { background-color: rgba(244, 67, 54, 0); }
+}
+
+.res-cell.flash-gain {
+    animation: resource-flash-gain 0.5s ease-out;
+}
+
+.res-cell.flash-loss {
+    animation: resource-flash-loss 0.5s ease-out;
+}
+
+/* Floating resource notification */
+.resource-notification {
+    position: absolute;
+    font-size: 14px;
+    font-weight: bold;
+    font-family: monospace;
+    pointer-events: none;
+    z-index: 100;
+    animation: resource-float 1.5s ease-out forwards;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+}
+
+.resource-notification.gain {
+    color: #4CAF50;
+}
+
+.resource-notification.loss {
+    color: #f44336;
+}
+
+@keyframes resource-float {
+    0% {
+        opacity: 1;
+        transform: translateY(0) translateX(-50%);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(-30px) translateX(-50%);
+    }
+}
+
+/* Health bar (bottom-right, width = 3 tiles) */
+#healthbar {
+    position: absolute;
+    right: 16px; /* symmetric to timebar's left */
+    bottom: 236px; /* JS overrides to match timebar vertical */
+    width: 184px; /* JS overrides */
+    height: 21px;  /* JS overrides */
+    border-radius: 6px;
+    overflow: hidden;
+    backdrop-filter: blur(1px);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.15), 0 2px 6px rgba(0,0,0,0.35);
+    z-index: 9;
+    pointer-events: none;
+}
+
+#healthbar-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    width: 100%; /* JS sets to health percent */
+    background: #64A10A; /* requested green */
+    filter: saturate(1.05);
+}
+
+/* Player health bar (under player sprite) */
+#player-healthbar {
+    position: absolute;
+    bottom: -8px; /* 8px below player */
+    left: 50%;
+    transform: translateX(-50%);
+    width: 50px;
+    height: 8px; /* Doubled from 4px */
+    background: rgba(0, 0, 0, 0.3);
+    border-radius: 2px;
+    pointer-events: none;
+    z-index: -1; /* Below hands sprite */
+}
+
+#player-healthbar-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    width: 100%; /* JS sets to health percent */
+    background: #64A10A;
+    border-radius: 2px;
+    transition: width 0.2s ease;
+}
+
+#healthbar-label {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #fff;
+    font-weight: 800; /* block white letters */
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.55);
+    user-select: none;
+    pointer-events: none;
+}
+
+/* Health bar background (subtle translucent black, slightly larger than bar) */
+#healthbar-bg {
+    position: absolute;
+    right: 12px;  /* symmetric to timebar-bg left */
+    bottom: 230px; /* JS overrides */
+    width: 192px; /* 3 tiles; JS overrides */
+    height: 34px; /* JS overrides */
+    background: rgba(0, 0, 0, 0.4);
+    border-radius: 4px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    z-index: 8; /* below healthbar */
+    pointer-events: none;
+}
+
+/* Center tint to enforce day/night band color while fill scrolls */
+#timebar-tint-center {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1; /* above fill, below #timebar-night and #timebar-center */
+    opacity: 0; /* JS controls */
+}
+
+/* Fixed color tints to guarantee initial split (purple left, gold right) */
+#timebar-tint-left,
+#timebar-tint-right {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1; /* above fill, below center line/night overlay */
+}
+
+.build-slot {
+    position: relative; /* allow tooltip absolute positioning */
+    width: 80px;  /* JS overrides */
+    height: 80px; /* JS overrides */
+    background: rgba(0, 0, 0, 0.4); /* same black translucency as map HUDs */
+    border: none;
+    border-radius: 6px;
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: 90% 90%;
+}
+
+/* Build slot tooltip */
+.build-slot .build-tooltip,
+.entity.build .build-tooltip {
+    position: absolute;
+    left: 50%;
+    bottom: 100%;
+    transform: translateX(-50%) translateY(-8px);
+    min-width: 180px;
+    max-width: 260px;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.4); /* match HUD black */
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    color: #fff;
+    text-align: left;
+    z-index: 20;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none; /* don't steal hover */
+    transition: opacity 0.12s ease-out, transform 0.12s ease-out, visibility 0s linear 0.12s;
+}
+.build-slot:hover .build-tooltip,
+.entity.build:hover .build-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(-50%) translateY(-12px);
+    transition: opacity 0.12s ease-out, transform 0.12s ease-out, visibility 0s linear 0s;
+}
+.build-slot .build-tooltip::after,
+.entity.build .build-tooltip::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: -8px; /* triangle height */
+    width: 0; height: 0;
+    border-left: 8px solid transparent;
+    border-right: 8px solid transparent;
+    border-top: 8px solid rgba(0, 0, 0, 0.4);
+}
+
+.build-tooltip .tip-title {
+    margin: 0 0 4px 0;
+    font: 700 13px/1.2 system-ui, sans-serif; /* block white header */
+    color: #fff;
+}
+.build-tooltip .tip-sub {
+    margin: 0 0 6px 0;
+    font: 12px/1.2 monospace; /* grey block text */
+    color: rgba(255,255,255,0.7);
+}
+.build-tooltip .tip-counter {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    font: 700 11px/1 system-ui, sans-serif;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 3px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.3px;
+}
+.build-tooltip .tip-counter.at-limit {
+    color: #ff5a5a;
+    background: rgba(139, 0, 0, 0.7);
+}
+.build-tooltip .tip-body {
+    margin: 0; /* non-block body text (normal weight) */
+    font: 12px/1.4 system-ui, sans-serif;
+    color: #fff;
+}
+
+/* Build slot icons */
+.build-slot.wall {
+    background-image: url('assets/ui/inventory/entities-wall.svg');
+    background-size: 75% 75%; /* reduced by ~25% */
+}
+.build-slot.door {
+    background-image: url('assets/ui/inventory/entities-door.svg');
+    background-size: 75% 75%; /* reduced by ~25% */
+}
+.build-slot.slowtrap {
+    background-image: url('assets/ui/inventory/entities-slow-trap.svg');
+    background-size: 75% 75%; /* reduced by ~25% */
+}
+
+/* Additional tower icons */
+.build-slot.arrow {
+    background-image: url('assets/ui/inventory/entities-arrow-tower.svg');
+    background-size: 93.75% 93.75%;
+}
+.build-slot.cannon {
+    background-image: url('assets/ui/inventory/entities-cannon-tower.svg');
+    background-size: 93.75% 93.75%;
+}
+.build-slot.melee {
+    background-image: url('assets/ui/inventory/entities-melee-tower.svg');
+    background-size: 93.75% 93.75%;
+}
+
+/* More tower/resource icons */
+.build-slot.bomb {
+    background-image: url('assets/ui/inventory/entities-bomb-tower.svg');
+    background-size: 93.75% 93.75%;
+}
+.build-slot.mage {
+    background-image: url('assets/ui/inventory/entities-mage-tower.svg');
+    background-size: 93.75% 93.75%;
+}
+.build-slot.goldmine {
+    background-image: url('assets/ui/inventory/entities-gold-mine.svg');
+    background-size: 93.75% 93.75%;
+}
+
+/* Final three icons */
+.build-slot.harvester {
+    background-image: url('assets/ui/inventory/entities-harvester.svg');
+    background-size: 93.75% 93.75%;
+}
+.build-slot.crafting {
+    background-image: url('assets/ui/inventory/entities-crafting-table.svg');
+    background-size: 75% 75%;
+}
+.build-slot.stash {
+    background-image: url('assets/ui/inventory/entities-gold-stash.svg');
+    background-size: 93.75% 93.75%;
+}
+
+/* Remove temporary text placeholders now that icons are wired */
+.build-slot.wall::after,
+.build-slot.door::after,
+.build-slot.slowtrap::after {
+    content: none !important;
+}
+body, html {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: Arial, sans-serif;
+}
+
+
+/* Minimap 20-zone overlay */
+#minimap-zones {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10; /* above minimap background and dot */
+    display: grid;
+    grid-template-columns: repeat(4, 1fr); /* default; JS will override if changed */
+    grid-template-rows: repeat(5, 1fr);
+}
+
+.minimap-zone {
+    position: relative;
+    box-sizing: border-box;
+    border: 1px solid rgba(255,255,255,0.18);
+    /* very subtle fill so zones are visible without clutter */
+    background: rgba(255,255,255,0.03);
+}
+
+.minimap-zone-label {
+    position: absolute;
+    left: 4px;
+    top: 2px;
+    font: 10px/1 monospace;
+    color: rgba(255,255,255,0.85);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+}
+
+/* Inventory: 7 translucent 1x1 tile squares */
+#inventory {
+    position: absolute;
+    left: 50%; /* JS will center precisely via width */
+    bottom: 0; /* JS sets exact bottom (2 tiles) */
+    transform: translateX(-50%);
+    display: flex;
+    gap: 6px; /* JS overrides to scale with tile size */
+    z-index: 9;
+    pointer-events: auto; /* allow interactions (drag, click) */
+}
+
+#inventory .inv-slot {
+    width: 64px;  /* JS overrides to tileSize */
+    height: 64px; /* JS overrides to tileSize */
+    background: rgba(160, 160, 160, 0.18);
+    border: none;
+    box-shadow: none;
+    border-radius: 5.5px; /* requested rounding */
+    backdrop-filter: none; /* ensure consistent look over map */
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Selected slot highlight */
+#inventory .inv-slot.selected {
+    outline: 2px solid rgba(255, 255, 255, 0.85);
+    outline-offset: -2px;
+    box-shadow: 0 0 8px rgba(255,255,255,0.35);
+}
+
+/* Drag-and-drop feedback */
+#inventory .inv-slot.dragging {
+    opacity: 0.5;
+    cursor: grabbing;
+}
+
+#inventory .inv-slot.drag-over {
+    outline: 2px solid rgba(100, 200, 255, 0.9);
+    outline-offset: -2px;
+    box-shadow: 0 0 12px rgba(100, 200, 255, 0.6);
+    background: rgba(100, 200, 255, 0.15);
+}
+
+#inventory .inv-slot[draggable="true"] {
+    cursor: grab;
+    -webkit-user-drag: element;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+/* Night overlay inside the timebar (moon + stars) */
+#timebar-night {
+    position: absolute;
+    top: 0;
+    left: 50%; /* default: cover right half (purple) */
+    width: 50%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0; /* JS controls with TOD phase */
+    z-index: 2; /* above tint overlays and fill, below center line */
+}
+
+#timebar-moon {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #fff7c2 0%, #ffe27a 50%, #d8b34a 100%);
+    box-shadow: 0 0 6px rgba(255, 230, 140, 0.9), 0 0 12px rgba(255, 230, 140, 0.6);
+    left: 75%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    animation: none; /* keep moon completely static */
+}
+
+.timebar-star {
+    position: absolute;
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: #fff8dc;
+    opacity: 0.8; /* static stars */
+    box-shadow: 0 0 3px rgba(255,255,220,0.8);
+    animation: none; /* no twinkle animation */
+}
+
+@keyframes starTwinkle {
+    0%, 100% { opacity: 0.25; transform: scale(0.9); }
+    50% { opacity: 0.9; transform: scale(1.15); }
+}
+
+@keyframes moonPulse {
+  0% { filter: brightness(0.95); }
+  100% { filter: brightness(1.15); }
+}
+
+/* Gold mine head spin (tier-based speed: tier/2 degrees per frame at 60fps) */
+/* Must include translate to maintain centering while rotating */
+@keyframes spin360 {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+/* Base animation for tier 1 (0.5 deg/frame = 30 deg/sec = 12s per rotation) */
+.entity.build.goldmine .sprite-head.spin {
+    animation: spin360 12s linear infinite;
+    transform-origin: center center;
+}
+
+/* Tier-specific speeds (tier/2 degrees per frame at 60fps) */
+.entity.build.goldmine[data-tier="2"] .sprite-head.spin { animation-duration: 6s; }   /* 1.0 deg/frame */
+.entity.build.goldmine[data-tier="3"] .sprite-head.spin { animation-duration: 4s; }   /* 1.5 deg/frame */
+.entity.build.goldmine[data-tier="4"] .sprite-head.spin { animation-duration: 3s; }   /* 2.0 deg/frame */
+.entity.build.goldmine[data-tier="5"] .sprite-head.spin { animation-duration: 2.4s; } /* 2.5 deg/frame */
+.entity.build.goldmine[data-tier="6"] .sprite-head.spin { animation-duration: 2s; }   /* 3.0 deg/frame */
+.entity.build.goldmine[data-tier="7"] .sprite-head.spin { animation-duration: 1.71s; }/* 3.5 deg/frame */
+.entity.build.goldmine[data-tier="8"] .sprite-head.spin { animation-duration: 1.5s; } /* 4.0 deg/frame */
+.entity.build.goldmine[data-tier="9"] .sprite-head.spin { animation-duration: 1.33s; }/* 4.5 deg/frame */
+
+.tower-aim-head {
+    transform-origin: center;
+    transform: translate(-50%, -50%) rotate(var(--tower-rotation, 0deg));
+    transform-box: fill-box;
+}
+
+/* Gold mine head is now centered using transform in JS - no positioning overrides needed */
+
+#crosshair-bounds {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6; /* above tiles and masks, below player */
+    display: none !important; /* hide crosshair overlay */
+}
+.bound-line {
+    position: absolute;
+    background: rgba(150, 0, 255, 0.9); /* purple */
+    box-shadow: 0 0 4px rgba(150,0,255,0.8);
+}
+#bound-h {
+    left: 0;
+    height: 2px;
+    width: 100%;
+}
+#bound-v {
+    top: 0;
+    width: 2px;
+    height: 100%;
+}
+.game-container {
+    width: 100%;
+    height: 100vh;
+    position: relative;
+    background-color: #000; /* black void outside in-bounds tiles */
+}
+
+.game-map {
+    width: 100%;
+    height: 100%;
+    position: relative;
+    overflow: hidden; /* Clip to viewport */
+    background: transparent;
+}
+
+.tiles {
+    position: absolute;
+    inset: 0;
+    will-change: transform;
+    z-index: 0;
+    background-color: transparent; /* allow OOB mask to show pure black */
+}
+
+/* Make OOB tiles visible - increase parent container z-index when at edges */
+.tile.oob {
+    /* Keep relative positioning so transform works */
+    position: relative;
+    z-index: 9999 !important; /* Way above everything for debugging */
+}
+
+#tod-overlay {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    opacity: 0; /* controlled by JS */
+    pointer-events: none;
+    /* Sit above tiles (0) and player (7), but below HUD (9) */
+    z-index: 8;
+    transition: opacity 0.2s linear; /* minor smoothing for small changes */
+}
+
+#debug-bounds {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;  /* JS sets real size */
+    height: 0; /* JS sets real size */
+    pointer-events: none;
+    z-index: 4; /* above overlay so you can see lines at night */
+    box-sizing: border-box;
+    border: 3px solid rgba(255, 0, 0, 0.95);
+    outline: 2px dashed rgba(255, 255, 0, 0.8);
+}
+
+.tile {
+    position: absolute;
+    width: var(--tile-size, 64px);
+    height: var(--tile-size, 64px);
+    /* background-image set by JavaScript */
+    /* Let textures tile naturally at their intrinsic size */
+    background-repeat: repeat;
+    background-color: #2a5f2a; /* fallback green if image not visible */
+    image-rendering: crisp-edges;
+    image-rendering: pixelated;
+    overflow: hidden; /* contain ::after overlay */
+}
+
+div.tile.oob { display: block !important; }
+
+/* OOB tiles have dark filter overlay only */
+
+/* Out-of-bounds viewport mask (regions outside world rect) */
+#oob-mask {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3; /* below debug-bounds, above tiles */
+    display: block; /* Show OOB mask with texture */
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+}
+.oob-region {
+    position: absolute;
+    background: rgba(0, 0, 0, 1); /* pitch black OOB */
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: translateZ(0);
+}
+
+/* Debug HUD */
+#debug-hud {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    z-index: 5;
+    color: #fff;
+    font: 12px/1.4 monospace;
+    background: rgba(0,0,0,0.5);
+    padding: 6px 8px;
+    border-radius: 4px;
+}
+  /* Inner wall overlay (translucent black along world edges) */
+  #wall-overlay { display: none; }
+  .wall-edge { display: none; }
+  
+  #player {
+    position: absolute;
+    width: 64px;
+    height: 64px;
+    /* layers inside will render the sprite images */
+    transform: translate(-50%, -50%);
+    left: 50%;
+    top: 50%;
+    filter: drop-shadow(0 0 6px rgba(0, 0, 0, 0.5));
+    image-rendering: auto;
+    z-index: 7;
+  }
+
+#player .layer {
+    position: absolute;
+    inset: 0;
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    pointer-events: none;
+}
+
+#player .layer.base {
+    background-image: url('assets/player/player-base.svg?v=2');
+}
+
+#player .layer.hands {
+    /* Background cleared; hands/tool are rendered via inner .held-img by JS */
+    background-image: none;
+}
+
+/* Minimap (bottom-left, 3x3 tiles in size, translucent black) */
+#minimap {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    width: 192px; /* JS overrides to 3 * tileSize */
+    height: 192px; /* JS overrides to 3 * tileSize */
+    background: rgba(0, 0, 0, 0.4);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    pointer-events: none;
+    z-index: 9;
+}
+
+#minimap-dot {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    background: #ffd400; /* yellow */
+    border-radius: 50%;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 6px rgba(255, 212, 0, 0.9);
+}
+
+#minimap-stash {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: #9d4edd; /* purple for stash */
+    border-radius: 50%; /* circle */
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 6px rgba(157, 78, 221, 0.9);
+    z-index: 1; /* Above player dot */
+}
+
+/* Time bar (above minimap, width = 3 tiles) */
+#timebar {
+    position: absolute;
+    left: 16px; /* minimapLeft + protrudeX (12 + 4) */
+    bottom: 236px; /* 12 + 3*64 + gap(32) */
+    width: 184px; /* totalW(192) - protrudeX*2(8) */
+    height: 21px;  /* round(64 * 0.32) */
+    border-radius: 6px;
+    overflow: hidden;
+    backdrop-filter: blur(1px);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.15), 0 2px 6px rgba(0,0,0,0.35);
+    z-index: 9;
+    pointer-events: none;
+}
+
+#timebar-fill {
+    position: absolute;
+    inset: 0;
+    /* Render purely via halves to avoid any gradient inconsistencies */
+    background: none;
+    filter: saturate(1.05);
+    z-index: 0;
+}
+
+#timebar-fill::before,
+#timebar-fill::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* Left half: gold */
+#timebar-fill::before {
+    left: 0;
+    width: 50%;
+    background: #D6AB35; /* gold (user-specified) */
+}
+
+/* Right half: purple */
+#timebar-fill::after {
+    left: 50%;
+    width: 50%;
+    background: #8473D4; /* purple (user-specified) */
+}
+
+#timebar-center {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 2px;
+    height: 100%;
+    background: rgba(255,255,255,0.9); /* static white line */
+    transform: translateX(-50%);
+    box-shadow: 0 0 4px rgba(255,255,255,0.6);
+    z-index: 3; /* above night overlay */
+}
+
+/* Time bar background (subtle translucent black, slightly larger than bar) */
+#timebar-bg {
+    position: absolute;
+    left: 12px;  /* minimapLeft */
+    bottom: 230px; /* bottomVal - round(protrudeY/2) -> 236 - 6 */
+    width: 192px; /* totalW = 3 * 64 */
+    height: 34px; /* h(21) + protrudeY(13) */
+    background: rgba(0, 0, 0, 0.4); /* same alpha as minimap */
+    border-radius: 4px; /* slightly rounded edges */
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    z-index: 8; /* below timebar (9) */
+    pointer-events: none;
+}
+
+
+/* Build Controller ghost (reduces per-frame inline styles) */
+.bc-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0.85;
+}
+.bc-ghost-sprite {
+  position: absolute;
+  left: 0; top: 0; right: 0; bottom: 0;
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: 100% 100%;
+  transform-origin: 50% 50%;
+}
+.bc-ghost-grid {
+  position: absolute;
+  left: 0; top: 0; right: 0; bottom: 0;
+}
+.bc-ghost-cell {
+  position: absolute;
+  background: rgba(0,0,0,0);
+  outline: none;
+}
+
+.bc-ghost.valid { outline: 1px solid rgba(0,128,0,0.30); }
+.bc-ghost.invalid { outline: 1px solid rgba(160,0,0,0.35); }
+
+/* Grid calibration indicator */
+#grid-indicator {
+  position: fixed;
+  left: 50%;
+  bottom: 10%;
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font: 600 12px/1.2 system-ui, sans-serif;
+  background: rgba(0,0,0,0.6);
+  color: #fff;
+  z-index: 99999;
+  pointer-events: none;
+}
+
+/* Settings Menu Overlay */
+.settings-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Settings button - visible when game is active */
+#btn-settings {
+  display: none; /* Hidden by default */
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 50px;
+  height: 50px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font-size: 18px;
+  cursor: pointer;
+  z-index: 1000;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+#btn-settings:hover {
+  background: rgba(0, 0, 0, 0.9);
+  transform: scale(1.05);
+}
+
+#btn-settings:active {
+  transform: scale(0.95);
+}
+
+.settings-dialog {
+  position: relative;
+  background: rgba(0, 0, 0, 0.9); /* Dark semi-transparent background */
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 12px;
+  padding: 24px;
+  min-width: 300px;
+  max-width: 400px;
+  pointer-events: auto;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.settings-title {
+  margin: 0 0 20px 0;
+  color: #fff;
+  font: 700 18px/1.2 system-ui, sans-serif;
+  text-align: center;
+}
+
+.settings-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-button {
+  padding: 12px 20px;
+  border: none;
+  border-radius: 8px;
+  font: 600 14px/1.2 system-ui, sans-serif;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.settings-button:hover {
+  background: rgba(255, 255, 255, 0.2);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.settings-button:active {
+  transform: translateY(0);
+  background: rgba(255, 255, 255, 0.15);
+}
+
+/* Tower fire pulse animation for mage and bomb towers */
+@keyframes towerFirePulse {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.15);
+    filter: brightness(1.3);
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.tower-fire-pulse {
+  animation: towerFirePulse 0.3s ease-out;
+}

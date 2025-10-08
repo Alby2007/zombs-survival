@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="128"
+   height="54"
+   viewBox="-91 48 210 90"
+   preserveAspectRatio="xMaxYMid"
+   version="1.1"
+   id="svg2"
+   sodipodi:docname="build-hands.svg"
+   inkscape:version="1.4.2 (f4327f4, 2025-05-13)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview2"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="6.9375"
+     inkscape:cx="64.864865"
+     inkscape:cy="18.954955"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="-8"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg2" />
+  <defs
+     id="defs1">
+    <style
+       id="style1">.cls-1{fill:#a67c52;}.cls-1,.cls-2,.cls-3{stroke:#333;stroke-miterlimit:10;stroke-width:8px;}.cls-2{fill:#ddad68;}.cls-3{fill:#666;}</style>
+  </defs>
+  <rect
+     style="fill:#0000ff;fill-rule:evenodd;stroke-width:1.66667"
+     id="rect2"
+     width="77.837837"
+     height="53.573578"
+     x="-24.663658"
+     y="48"
+     rx="2.3130951"
+     ry="4.8296165" />
+  <circle
+     class="cls-2"
+     cx="2.77"
+     cy="-38.43"
+     r="18.5"
+     transform="matrix(-0.998177, -0.060351, 0.060352, -0.998177, -17.780056, 57.612186)"
+     id="circle1" />
+  <circle
+     class="cls-2"
+     cx="2.98"
+     cy="32.52"
+     r="18.5"
+     transform="matrix(-0.998177, -0.060351, 0.060352, -0.998177, 49.079945, 128.232193)"
+     id="circle2" />
+</svg>

@@ -1,0 +1,175 @@
+================================================================================
+HOW TO CLEAR SAVED GAMES - ZOMBS CAMPAIGN
+================================================================================
+
+You now have 3 ways to clear all saved games:
+
+================================================================================
+METHOD 1: IN-GAME ADMIN BUTTON (EASIEST) ⭐
+================================================================================
+
+1. Start the game (open index.html in browser)
+2. Look for the admin console (dev panel with buttons)
+3. Click "Clear Saves" button
+4. Confirm the warning dialog
+5. All saves are deleted instantly!
+
+Benefits:
+✅ No console needed
+✅ Visual confirmation
+✅ Refreshes save dropdown automatically
+✅ Safe (requires confirmation)
+
+================================================================================
+METHOD 2: STANDALONE UTILITY PAGE
+================================================================================
+
+1. Open clear-saves.html in your browser
+2. See list of all saved games with sizes
+3. Click "Clear All Saves" button
+4. Confirm the warning
+5. Done!
+
+Benefits:
+✅ Shows detailed save information
+✅ Works without starting the game
+✅ Visual save list with file sizes
+✅ Can refresh and verify saves are gone
+
+File: clear-saves.html (in your project root)
+
+================================================================================
+METHOD 3: BROWSER CONSOLE COMMAND (FASTEST)
+================================================================================
+
+1. Open your game in browser
+2. Press F12 to open Developer Console
+3. Paste this command:
+
+```javascript
+// Clear all Zombs Campaign saves
+Object.keys(localStorage)
+  .filter(key => key.startsWith('zc_save_'))
+  .forEach(key => localStorage.removeItem(key));
+localStorage.removeItem('zc_save_list');
+console.log('✅ All saved games cleared!');
+```
+
+4. Press Enter
+5. Done!
+
+Benefits:
+✅ Fastest method (no clicking)
+✅ Works on any page
+✅ No extra files needed
+
+================================================================================
+WHAT GETS CLEARED?
+================================================================================
+
+All localStorage keys starting with:
+- `zc_save_*` (individual save files)
+- `zc_save_list` (list of save names)
+
+Example saves that get deleted:
+- zc_save_autosave
+- zc_save_mysave
+- zc_save_test123
+- zc_save_backup_001
+
+What's NOT affected:
+✅ Your code/files (nothing deleted from disk)
+✅ Browser settings
+✅ Other websites' localStorage
+
+================================================================================
+VERIFICATION
+================================================================================
+
+To verify saves are cleared:
+
+Option 1: Check console
+- Should see: "✅ Cleared X saved game(s)"
+
+Option 2: Check landing screen
+- Save dropdown should only show "— none —"
+
+Option 3: Console check
+```javascript
+console.log(localStorage.getItem('zc_save_list')); // Should be null
+```
+
+================================================================================
+RECOVERY
+================================================================================
+
+⚠️ WARNING: There is NO UNDO for clearing saves!
+
+Once cleared, saves are gone forever. They are NOT in your Recycle Bin.
+
+To backup before clearing:
+1. Open Console (F12)
+2. Run this:
+```javascript
+// Backup saves to console (copy output)
+const backup = {};
+Object.keys(localStorage)
+  .filter(k => k.startsWith('zc_save_'))
+  .forEach(k => backup[k] = localStorage.getItem(k));
+backup['zc_save_list'] = localStorage.getItem('zc_save_list');
+console.log(JSON.stringify(backup, null, 2));
+```
+
+To restore from backup:
+1. Copy the JSON output from above
+2. Run this (replace YOUR_BACKUP with the JSON):
+```javascript
+const backup = YOUR_BACKUP; // Paste your backup here
+Object.entries(backup).forEach(([k, v]) => localStorage.setItem(k, v));
+console.log('✅ Saves restored!');
+```
+
+================================================================================
+TROUBLESHOOTING
+================================================================================
+
+Problem: "Clear Saves" button doesn't appear
+Solution: Make sure you've updated index.html and refreshed the page (Ctrl+Shift+R)
+
+Problem: Saves still appear after clearing
+Solution: Hard refresh the page (Ctrl+Shift+R) to reload the dropdown
+
+Problem: Can't find admin console
+Solution: Admin console is visible by default (dev panel with buttons like "Pause Time", "Give 999", etc.)
+
+Problem: localStorage.removeItem is not a function
+Solution: Make sure you're running the command in the browser console, not terminal
+
+================================================================================
+IMPLEMENTATION DETAILS
+================================================================================
+
+Files Modified:
+1. index.html - Added "Clear Saves" button to admin console (line 81)
+2. app.js - Added button handler with confirmation (lines 1334-1365)
+3. clear-saves.html - NEW standalone utility page
+
+Storage Keys:
+- SAVE_LIST_KEY = 'zc_save_list'
+- SAVE_KEY_PREFIX = 'zc_save_'
+
+Save Format:
+{
+  version: 2,
+  ts: 1696012345678,
+  resources: { wood: 100, stone: 50, ... },
+  playerWorldX: 885,
+  playerWorldY: 14975,
+  buildings: [...],
+  nature: [...],
+  todElapsedMs: 123456
+}
+
+================================================================================
+END OF GUIDE
+================================================================================
