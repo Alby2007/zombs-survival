@@ -691,9 +691,13 @@ export class SpatialHash {
   }
 
   update(entity) {
-    if (!entity) return;
+    if (!entity) {
+      console.log('[SpatialHash.update] Entity is null/undefined');
+      return;
+    }
     const eid = entity.eid;
     if (eid == null) {
+      console.log('[SpatialHash.update] Entity has no eid, inserting anyway');
       this.insert(entity);
       return;
     }

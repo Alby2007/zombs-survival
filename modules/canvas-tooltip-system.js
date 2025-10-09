@@ -10,6 +10,7 @@
 
 import { BUILD_COSTS } from './build-assets.js';
 import { getUpgradeCost as getActualUpgradeCost } from './building-tiers.js';
+import { debug } from './logger-enhanced.js';
 
 export class CanvasTooltipSystem {
   constructor(ctx = {}) {
@@ -19,7 +20,7 @@ export class CanvasTooltipSystem {
     this.mouseX = 0;
     this.mouseY = 0;
     
-    console.log('[CanvasTooltip] Initialized');
+    debug('[CanvasTooltip] Initialized');
   }
 
   /**
@@ -251,7 +252,55 @@ export class CanvasTooltipSystem {
     ctx.font = '13px sans-serif';
     ctx.fillText('tier I Building', x + 14, y + 22);
 
+    // Auto-advance toggle for stash
+    if (kind === 'stash') {
+      this.drawAutoAdvanceToggle(ctx, x, y, width);
+    }
+
     return y + 48;
+  }
+
+  drawAutoAdvanceToggle(ctx, x, y, width) {
+    const autoAdvance = this.ctx.getWaveAutoAdvance ? this.ctx.getWaveAutoAdvance() : false;
+    
+    // Toggle switch position (top right)
+    const toggleWidth = 40;
+    const toggleHeight = 20;
+    const toggleX = x + width - toggleWidth - 14;
+    const toggleY = y + 2;
+    
+    // Label
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText('Auto', toggleX - 6, toggleY + 3);
+    
+    // Toggle track
+    ctx.fillStyle = autoAdvance ? '#4CAF50' : 'rgba(100, 100, 100, 0.6)';
+    this.roundRect(ctx, toggleX, toggleY, toggleWidth, toggleHeight, toggleHeight / 2, true, false);
+    
+    // Toggle knob
+    const knobRadius = 16;
+    const knobX = autoAdvance ? toggleX + toggleWidth - knobRadius - 2 : toggleX + knobRadius - 4;
+    const knobY = toggleY + toggleHeight / 2;
+    
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, knobRadius / 2, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Register toggle as clickable button
+    const toggleBtn = {
+      x: toggleX - 40, // Include "Auto" label in clickable area
+      y: toggleY,
+      width: toggleWidth + 46,
+      height: toggleHeight,
+      action: 'toggleAutoAdvance',
+      disabled: false
+    };
+    
+    this.visible.buttons.push(toggleBtn);
   }
 
   drawHealth(ctx, x, y, width, eid, kind) {
@@ -353,33 +402,47 @@ export class CanvasTooltipSystem {
     // Wave button for stash
     if (isStash) {
       const waveState = this.ctx.getWaveState ? this.ctx.getWaveState() : null;
+      const autoAdvance = this.ctx.getWaveAutoAdvance ? this.ctx.getWaveAutoAdvance() : false;
       
       let waveText = 'Ready for Wave 1';
       let waveDisabled = true;
 
       if (waveState) {
-        const { wave, phase, canQueue, isQueued } = waveState;
+        const { wave, phase, canQueue, isQueued, lastCompleted } = waveState;
         
-        if (canQueue) {
-          // Button is enabled - player can queue next wave
-          waveText = `Ready for Wave ${wave}`;
-          waveDisabled = false;
-        } else if (isQueued) {
-          // Wave is queued, waiting for night
-          waveText = `Wave ${wave} Queued`;
-          waveDisabled = true;
-        } else if (phase === 'spawning' || phase === 'active') {
-          // Wave is currently happening
-          waveText = `Wave ${wave} Active`;
-          waveDisabled = true;
-        } else if (phase === 'complete') {
-          // Wave completed, waiting for day to enable button
-          waveText = `Ready for Wave ${wave}`;
-          waveDisabled = true;
+        if (autoAdvance) {
+          // Auto-advance mode: button is always disabled and shows info
+          if (phase === 'spawning' || phase === 'active' || phase === 'overwhelm') {
+            waveText = `Wave ${wave} Active`;
+          } else if (phase === 'complete') {
+            waveText = `Wave ${wave + 1} Auto-Queued`;
+          } else {
+            waveText = `Auto: Wave ${wave} at Night`;
+          }
+          waveDisabled = true; // Always disabled in auto mode
         } else {
-          // Default idle state
-          waveText = `Ready for Wave ${wave}`;
-          waveDisabled = true;
+          // Manual mode: original logic
+          if (canQueue) {
+            // Button is enabled - player can queue next wave
+            waveText = `Ready for Wave ${wave}`;
+            waveDisabled = false;
+          } else if (isQueued) {
+            // Wave is queued, waiting for night
+            waveText = `Wave ${wave} Queued`;
+            waveDisabled = true;
+          } else if (phase === 'spawning' || phase === 'active' || phase === 'overwhelm') {
+            // Wave is currently happening
+            waveText = `Wave ${wave} Active`;
+            waveDisabled = true;
+          } else if (phase === 'complete') {
+            // Wave completed, waiting for day to enable button
+            waveText = `Ready for Wave ${wave}`;
+            waveDisabled = true;
+          } else {
+            // Default idle state
+            waveText = `Ready for Wave ${wave}`;
+            waveDisabled = true;
+          }
         }
       }
 
@@ -388,11 +451,13 @@ export class CanvasTooltipSystem {
         y: y,
         width: width - 28,
         height: btnHeight,
-        action: 'wave',
+        action: autoAdvance ? 'waveInfo' : 'wave', // Info only when auto-advance
         disabled: waveDisabled
       };
 
-      this.drawButton(ctx, waveBtn, waveText, '#4a90e2', this.hoveredButton === 'wave');
+      // Grey color when disabled, blue when active
+      const btnColor = waveDisabled ? '#6b6b6b' : '#4a90e2';
+      this.drawButton(ctx, waveBtn, waveText, btnColor, this.hoveredButton === 'wave' || this.hoveredButton === 'waveInfo');
       this.visible.buttons.push(waveBtn);
 
       y += btnHeight + btnGap;

@@ -1,0 +1,688 @@
+// Overlord Zombie Controller - Pure Centralized AI
+// Zombies are mindless bodies, Overlord is the singular intelligence
+// Version 1.0 - Clean architecture with complete Overlord control
+
+import { debug, warn, DEV as LOGGER_DEV } from './logger-enhanced.js';
+import { PositionX, PositionY } from './ecs.js';
+
+/**
+ * Initialize Overlord Zombie Controller
+ * The Overlord controls ALL zombie behavior - targeting, pathfinding, tactics
+ */
+export function initOverlordZombieController({ 
+  tileSize, 
+  getPlayer, 
+  getGoldStash, 
+  queryNearby,
+  getCurrentWave,
+  worldSize = { w: 16800, h: 16800 }
+}) {
+  // ===== WORLD BOUNDS =====
+  const WORLD_MIN_X = 0;
+  const WORLD_MIN_Y = 0;
+  const WORLD_MAX_X = worldSize.w;
+  const WORLD_MAX_Y = worldSize.h;
+  const BOUNDS_MARGIN = tileSize * 2; // 2 tiles safety margin from edge
+  
+  /**
+   * Check if position is within world bounds
+   */
+  function isWithinBounds(x, y) {
+    return x >= WORLD_MIN_X && x <= WORLD_MAX_X && 
+           y >= WORLD_MIN_Y && y <= WORLD_MAX_Y;
+  }
+  
+  /**
+   * Check if position is safe (not too close to edges)
+   */
+  function isWithinSafeBounds(x, y) {
+    return x >= (WORLD_MIN_X + BOUNDS_MARGIN) && 
+           x <= (WORLD_MAX_X - BOUNDS_MARGIN) &&
+           y >= (WORLD_MIN_Y + BOUNDS_MARGIN) && 
+           y <= (WORLD_MAX_Y - BOUNDS_MARGIN);
+  }
+  
+  /**
+   * Clamp position to world bounds with safety margin
+   */
+  function clampToBounds(x, y) {
+    const clampedX = Math.max(WORLD_MIN_X + BOUNDS_MARGIN, Math.min(WORLD_MAX_X - BOUNDS_MARGIN, x));
+    const clampedY = Math.max(WORLD_MIN_Y + BOUNDS_MARGIN, Math.min(WORLD_MAX_Y - BOUNDS_MARGIN, y));
+    
+    const clamped = (clampedX !== x) || (clampedY !== y);
+    
+    return {
+      x: clampedX,
+      y: clampedY,
+      clamped,
+      originalX: x,
+      originalY: y
+    };
+  }
+  // ===== SPAWN VALIDATION =====
+  const MIN_SPAWN_DISTANCE_FROM_STASH = tileSize * 20; // 20 tiles minimum
+  const MAX_SPAWN_DISTANCE_FROM_STASH = tileSize * 35; // 35 tiles maximum
+  const PREFERRED_SPAWN_DISTANCE = tileSize * 27; // 27 tiles (middle of range)
+  
+  /**
+   * Validate spawn position is valid distance from stash
+   * Overlord enforces strategic spawn positioning
+   */
+  function validateSpawnPosition(x, y) {
+    // First check world bounds
+    if (!isWithinBounds(x, y)) {
+      return {
+        valid: false,
+        reason: 'OUT_OF_BOUNDS',
+        position: { x, y },
+        worldBounds: { minX: WORLD_MIN_X, minY: WORLD_MIN_Y, maxX: WORLD_MAX_X, maxY: WORLD_MAX_Y }
+      };
+    }
+    
+    // Check if too close to edges (safety margin)
+    if (!isWithinSafeBounds(x, y)) {
+      return {
+        valid: false,
+        reason: 'TOO_CLOSE_TO_EDGE',
+        position: { x, y },
+        margin: BOUNDS_MARGIN
+      };
+    }
+    
+    // Check distance from stash
+    const stash = getGoldStash();
+    if (!stash) {
+      // No stash, just need to be in bounds
+      return { valid: true, reason: 'NO_STASH' };
+    }
+    
+    const dx = x - stash.x;
+    const dy = y - stash.y;
+    const distToStash = Math.hypot(dx, dy);
+    
+    if (distToStash < MIN_SPAWN_DISTANCE_FROM_STASH) {
+      return {
+        valid: false,
+        reason: 'TOO_CLOSE_TO_STASH',
+        distance: distToStash,
+        required: MIN_SPAWN_DISTANCE_FROM_STASH,
+        stashPos: { x: stash.x, y: stash.y }
+      };
+    }
+    
+    if (distToStash > MAX_SPAWN_DISTANCE_FROM_STASH) {
+      return {
+        valid: false,
+        reason: 'TOO_FAR_FROM_STASH',
+        distance: distToStash,
+        maximum: MAX_SPAWN_DISTANCE_FROM_STASH,
+        stashPos: { x: stash.x, y: stash.y }
+      };
+    }
+    
+    return {
+      valid: true,
+      reason: 'VALID_POSITION',
+      distance: distToStash
+    };
+  }
+  
+  /**
+   * Get corrected spawn position that respects minimum distance
+   * If position is too close, push it outward to minimum distance
+   */
+  function getCorrectedSpawnPosition(x, y) {
+    let correctedX = x;
+    let correctedY = y;
+    let correctionReasons = [];
+    
+    // STEP 1: Clamp to world bounds first
+    const boundsClamp = clampToBounds(x, y);
+    if (boundsClamp.clamped) {
+      correctedX = boundsClamp.x;
+      correctedY = boundsClamp.y;
+      correctionReasons.push('CLAMPED_TO_BOUNDS');
+      
+      if (LOGGER_DEV) {
+        console.log(`[OVERLORD-CONTROLLER]  Position clamped to world bounds`);
+        console.log(`[OVERLORD-CONTROLLER] Original: (${x.toFixed(0)}, ${y.toFixed(0)})`);
+        console.log(`[OVERLORD-CONTROLLER] Clamped: (${correctedX.toFixed(0)}, ${correctedY.toFixed(0)})`);
+      }
+    }
+    
+    // STEP 2: Check distance from stash and adjust if needed
+    const stash = getGoldStash();
+    if (stash) {
+      const dx = correctedX - stash.x;
+      const dy = correctedY - stash.y;
+      const dist = Math.hypot(dx, dy);
+      
+      if (dist < MIN_SPAWN_DISTANCE_FROM_STASH) {
+        if (dist === 0) {
+          // Spawning exactly on stash - push in random direction to preferred distance
+          const angle = Math.random() * Math.PI * 2;
+          correctedX = stash.x + Math.cos(angle) * PREFERRED_SPAWN_DISTANCE;
+          correctedY = stash.y + Math.sin(angle) * PREFERRED_SPAWN_DISTANCE;
+          correctionReasons.push('SPAWNED_ON_STASH');
+        } else {
+          // Push along same direction to preferred distance (middle of 20-35 range)
+          const dirX = dx / dist;
+          const dirY = dy / dist;
+          correctedX = stash.x + dirX * PREFERRED_SPAWN_DISTANCE;
+          correctedY = stash.y + dirY * PREFERRED_SPAWN_DISTANCE;
+          correctionReasons.push('TOO_CLOSE_TO_STASH');
+        }
+      } else if (dist > MAX_SPAWN_DISTANCE_FROM_STASH) {
+        // Too far - pull inward to max distance
+        const dirX = dx / dist;
+        const dirY = dy / dist;
+        correctedX = stash.x + dirX * MAX_SPAWN_DISTANCE_FROM_STASH;
+        correctedY = stash.y + dirY * MAX_SPAWN_DISTANCE_FROM_STASH;
+        correctionReasons.push('TOO_FAR_FROM_STASH');
+        
+        // STEP 3: Re-clamp after stash correction (might push OOB)
+        const reclamp = clampToBounds(correctedX, correctedY);
+        if (reclamp.clamped) {
+          correctedX = reclamp.x;
+          correctedY = reclamp.y;
+          correctionReasons.push('RE_CLAMPED_AFTER_STASH_PUSH');
+          
+          if (LOGGER_DEV) {
+            console.log(`[OVERLORD-CONTROLLER]  Re-clamped after stash push`);
+          }
+        }
+      }
+    }
+    
+    const wasCorrected = correctionReasons.length > 0;
+    
+    return {
+      x: correctedX,
+      y: correctedY,
+      corrected: wasCorrected,
+      reasons: correctionReasons,
+      originalX: x,
+      originalY: y
+    };
+  }
+  
+  // ===== ZOMBIE REGISTRY =====
+  // Complete knowledge of every zombie
+  const zombieRegistry = new Map(); // eid -> { spawnType, assignedTarget, spawnTime, context }
+  
+  // ===== STRATEGIC STATE =====
+  let currentStrategy = 'ASSAULT_STASH'; // ASSAULT_STASH, HUNT_PLAYER, OVERWHELM, RETREAT
+  let strategyChangeTime = 0;
+  const STRATEGY_UPDATE_INTERVAL = 8000; // Re-evaluate every 8 seconds
+  
+  // ===== TACTICAL COMMANDS =====
+  const activeCommands = new Map(); // eid -> { command, priority, target }
+  
+  // Command types
+  const Commands = {
+    ATTACK: 'attack',           // Direct assault on target
+    FLANK: 'flank',            // Attack from side
+    RETREAT: 'retreat',        // Fall back
+    HOLD: 'hold',              // Hold position
+    SUPPORT: 'support',        // Support other zombies
+    INTERCEPT: 'intercept',    // Cut off player escape
+  };
+  
+  // ===== SPAWN TYPE DEFINITIONS =====
+  const SpawnTypes = {
+    WAVE: 'wave',           // Night wave spawns → Attack stash
+    BORDER: 'border',       // Grid 17 border spawns → Hunt player
+    MANUAL: 'manual',       // Button spawns → Hunt player
+    UNKNOWN: 'unknown'      // Fallback → Attack stash
+  };
+  
+  /**
+   * Register a zombie with the Overlord
+   * This is the ONLY way the Overlord learns about zombies
+   */
+  function registerZombie(eid, spawnType, spawnContext = {}) {
+    const assignedTarget = determineTargetForSpawnType(spawnType);
+    
+    zombieRegistry.set(eid, {
+      spawnType,
+      assignedTarget,
+      spawnTime: performance.now(),
+      context: spawnContext,
+      lastCommand: null,
+      overrideTarget: null // Strategic override if needed
+    });
+    
+    if (LOGGER_DEV) {
+      console.log(`[OVERLORD-CONTROLLER] ✓ Registered zombie ${eid} (${spawnType}) → Target: ${assignedTarget}`);
+    }
+  }
+  
+  /**
+   * Determine initial target based on spawn type
+   * Wave zombies attack stash, border/manual zombies hunt player
+   */
+  function determineTargetForSpawnType(spawnType) {
+    switch (spawnType) {
+      case SpawnTypes.WAVE:
+        return 'stash';
+      case SpawnTypes.BORDER:
+      case SpawnTypes.MANUAL:
+        return 'player';
+      case SpawnTypes.UNKNOWN:
+      default:
+        return 'stash'; // Default to stash
+    }
+  }
+  
+  /**
+   * Get target for a specific zombie
+   * Overlord decides who this zombie should attack
+   */
+  function getZombieTarget(eid) {
+    let zombie = zombieRegistry.get(eid);
+    
+    // If zombie not registered, auto-register as unknown
+    if (!zombie) {
+      if (LOGGER_DEV) {
+        console.warn(`[OVERLORD-CONTROLLER] ⚠️ Unregistered zombie ${eid} - auto-registering as UNKNOWN`);
+      }
+      registerZombie(eid, SpawnTypes.UNKNOWN, {});
+      zombie = zombieRegistry.get(eid);
+    }
+    
+    // Check for strategic override
+    if (zombie.overrideTarget) {
+      return {
+        type: zombie.overrideTarget,
+        override: true,
+        reason: 'STRATEGIC_OVERRIDE'
+      };
+    }
+    
+    // Check if current strategy demands override
+    const strategicOverride = checkStrategicOverride(eid, zombie);
+    if (strategicOverride) {
+      return strategicOverride;
+    }
+    
+    // Return assigned target
+    return {
+      type: zombie.assignedTarget,
+      override: false,
+      reason: 'SPAWN_TYPE'
+    };
+  }
+  
+  /**
+   * Check if current strategy overrides zombie's target
+   * Allows Overlord to tactically redirect zombies
+   */
+  function checkStrategicOverride(eid, zombie) {
+    switch (currentStrategy) {
+      case 'HUNT_PLAYER':
+        // ALL zombies hunt player during HUNT strategy
+        if (zombie.assignedTarget !== 'player') {
+          return {
+            type: 'player',
+            override: true,
+            reason: 'HUNT_PLAYER_STRATEGY'
+          };
+        }
+        break;
+        
+      case 'OVERWHELM':
+        // ALL zombies converge on stash
+        if (zombie.assignedTarget !== 'stash') {
+          return {
+            type: 'stash',
+            override: true,
+            reason: 'OVERWHELM_STRATEGY'
+          };
+        }
+        break;
+        
+      case 'RETREAT':
+        // No overrides during retreat
+        break;
+        
+      case 'ASSAULT_STASH':
+      default:
+        // Check if player is vulnerable
+        const player = getPlayer();
+        if (player && isPlayerVulnerable(player)) {
+          // Redirect some zombies to capitalize
+          if (zombie.spawnType === SpawnTypes.WAVE && Math.random() < 0.3) {
+            return {
+              type: 'player',
+              override: true,
+              reason: 'PLAYER_VULNERABLE'
+            };
+          }
+        }
+        break;
+    }
+    
+    return null;
+  }
+  
+  /**
+   * Check if player is vulnerable (low health, isolated, etc.)
+   */
+  function isPlayerVulnerable(player) {
+    // TODO: Implement player vulnerability detection
+    // For now, basic check
+    return false;
+  }
+  
+  /**
+   * Unregister zombie when killed
+   */
+  function unregisterZombie(eid) {
+    const removed = zombieRegistry.delete(eid);
+    activeCommands.delete(eid);
+    
+    if (LOGGER_DEV && removed) {
+      console.log(`[OVERLORD-CONTROLLER] ✗ Unregistered zombie ${eid}`);
+    }
+  }
+  
+  /**
+   * Update strategy based on battlefield conditions
+   */
+  function updateStrategy(zombies, dt) {
+    const now = performance.now();
+    
+    if (now - strategyChangeTime < STRATEGY_UPDATE_INTERVAL) {
+      return; // Not time to update yet
+    }
+    
+    strategyChangeTime = now;
+    
+    const player = getPlayer();
+    const stash = getGoldStash();
+    
+    if (!player || !stash) return;
+    
+    // Analyze battlefield
+    const zombieCount = zombies.length;
+    const waveZombies = Array.from(zombieRegistry.values()).filter(z => z.spawnType === SpawnTypes.WAVE).length;
+    const playerHunters = Array.from(zombieRegistry.values()).filter(z => z.assignedTarget === 'player').length;
+    
+    // Determine best strategy
+    let newStrategy = currentStrategy;
+    
+    if (zombieCount < 3) {
+      newStrategy = 'RETREAT';
+    } else if (zombieCount > 15) {
+      newStrategy = 'OVERWHELM';
+    } else if (playerHunters > waveZombies && playerHunters > 3) {
+      newStrategy = 'HUNT_PLAYER';
+    } else {
+      newStrategy = 'ASSAULT_STASH';
+    }
+    
+    if (newStrategy !== currentStrategy) {
+      const oldStrategy = currentStrategy;
+      currentStrategy = newStrategy;
+      
+      if (LOGGER_DEV) {
+        console.log(`[OVERLORD-CONTROLLER] 🎯 Strategy: ${oldStrategy} → ${currentStrategy}`);
+      }
+    }
+  }
+  
+  /**
+   * Get obstacle avoidance adjustment
+   * Overlord guides zombies around obstacles
+   */
+  function calculateObstacleAvoidance(eid, zombieX, zombieY, targetX, targetY) {
+    if (!queryNearby || typeof queryNearby !== 'function') {
+      return { x: 0, y: 0 };
+    }
+    
+    const DETECTION_RADIUS = tileSize * 4;
+    const nearby = queryNearby(zombieX, zombieY, DETECTION_RADIUS);
+    
+    if (!Array.isArray(nearby) || nearby.length === 0) {
+      return { x: 0, y: 0 };
+    }
+    
+    let avoidX = 0;
+    let avoidY = 0;
+    
+    const toTargetX = targetX - zombieX;
+    const toTargetY = targetY - zombieY;
+    const toTargetDist = Math.hypot(toTargetX, toTargetY);
+    
+    for (const obj of nearby) {
+      if (!obj || obj.eid === eid) continue;
+      
+      const kind = obj.kind;
+      const isSolid = kind === 'tree' || kind === 'stone' || kind === 'nature' || 
+                      kind === 'wall' || kind === 'building';
+      
+      if (!isSolid) continue;
+      
+      const dx = zombieX - obj.x;
+      const dy = zombieY - obj.y;
+      const dist = Math.hypot(dx, dy);
+      const radius = (obj.r || tileSize) + tileSize * 0.8;
+      
+      if (dist < radius) {
+        // Too close - push away
+        const strength = Math.pow(1 - (dist / radius), 2);
+        avoidX += (dx / dist) * strength * 1.2;
+        avoidY += (dy / dist) * strength * 1.2;
+      } else if (dist < DETECTION_RADIUS && toTargetDist > 0) {
+        // Obstacle ahead - steer around
+        const toObstX = obj.x - zombieX;
+        const toObstY = obj.y - zombieY;
+        
+        const dot = (toTargetX * toObstX + toTargetY * toObstY) / (toTargetDist * dist);
+        
+        if (dot > 0.6) {
+          const perpX = -dy / dist;
+          const perpY = dx / dist;
+          
+          const targetPerpDot = perpX * toTargetX + perpY * toTargetY;
+          const sign = targetPerpDot >= 0 ? 1 : -1;
+          
+          const avoidStrength = (dot - 0.6) * 0.7;
+          avoidX += perpX * sign * avoidStrength;
+          avoidY += perpY * sign * avoidStrength;
+        }
+      }
+    }
+    
+    return { x: avoidX, y: avoidY };
+  }
+  
+  /**
+   * Get complete movement instructions for a zombie
+   * Overlord provides: obstacle avoidance + tactical positioning
+   */
+  function getMovementInstructions(eid, x, y, targetX, targetY) {
+    let adjustX = 0;
+    let adjustY = 0;
+    
+    // 1. OBSTACLE AVOIDANCE - Navigate around environment
+    const avoid = calculateObstacleAvoidance(eid, x, y, targetX, targetY);
+    adjustX += avoid.x;
+    adjustY += avoid.y;
+    
+    // 2. TACTICAL COMMAND - Strategic positioning
+    const command = activeCommands.get(eid);
+    if (command) {
+      const tactical = calculateTacticalAdjustment(eid, x, y, targetX, targetY, command);
+      adjustX += tactical.x;
+      adjustY += tactical.y;
+    }
+    
+    return { x: adjustX, y: adjustY };
+  }
+  
+  /**
+   * Calculate tactical adjustment based on command
+   */
+  function calculateTacticalAdjustment(eid, x, y, targetX, targetY, command) {
+    const dx = targetX - x;
+    const dy = targetY - y;
+    const dist = Math.hypot(dx, dy);
+    
+    if (dist === 0) return { x: 0, y: 0 };
+    
+    let adjustX = 0;
+    let adjustY = 0;
+    
+    switch (command.command) {
+      case Commands.ATTACK:
+        // Direct assault
+        adjustX = (dx / dist) * 0.3;
+        adjustY = (dy / dist) * 0.3;
+        break;
+        
+      case Commands.FLANK:
+        // Move perpendicular
+        adjustX = (-dy / dist) * 0.4;
+        adjustY = (dx / dist) * 0.4;
+        break;
+        
+      case Commands.RETREAT:
+        // Fall back
+        adjustX = -(dx / dist) * 0.6;
+        adjustY = -(dy / dist) * 0.6;
+        break;
+        
+      case Commands.HOLD:
+        // Slow down near target
+        if (dist < tileSize * 5) {
+          adjustX = -(dx / dist) * 0.2;
+          adjustY = -(dy / dist) * 0.2;
+        }
+        break;
+        
+      case Commands.INTERCEPT:
+        // Cut off escape route
+        adjustX = (dx / dist) * 0.5;
+        adjustY = (dy / dist) * 0.5;
+        break;
+        
+      case Commands.SUPPORT:
+      default:
+        // Default behavior
+        adjustX = (dx / dist) * 0.2;
+        adjustY = (dy / dist) * 0.2;
+        break;
+    }
+    
+    return { x: adjustX, y: adjustY };
+  }
+  
+  /**
+   * Issue tactical commands to zombies
+   */
+  function issueCommands(zombies) {
+    const player = getPlayer();
+    const stash = getGoldStash();
+    
+    if (!player || !stash) return;
+    
+    activeCommands.clear();
+    
+    for (const eid of zombies) {
+      const zombie = zombieRegistry.get(eid);
+      if (!zombie) continue;
+      
+      // Determine command based on strategy and zombie type
+      let command = Commands.ATTACK;
+      
+      if (currentStrategy === 'RETREAT') {
+        command = Commands.RETREAT;
+      } else if (currentStrategy === 'OVERWHELM') {
+        command = Commands.ATTACK;
+      } else if (currentStrategy === 'HUNT_PLAYER') {
+        command = Commands.INTERCEPT;
+      }
+      
+      activeCommands.set(eid, {
+        command,
+        priority: 1.0,
+        issuedAt: performance.now()
+      });
+    }
+  }
+  
+  /**
+   * Main update loop
+   */
+  function update(zombies, dt) {
+    // Update strategy
+    updateStrategy(zombies, dt);
+    
+    // Issue commands to all zombies
+    issueCommands(zombies);
+  }
+  
+  /**
+   * Get debug status
+   */
+  function getStatus() {
+    return {
+      strategy: currentStrategy,
+      registeredZombies: zombieRegistry.size,
+      activeCommands: activeCommands.size,
+      spawnTypeCounts: {
+        wave: Array.from(zombieRegistry.values()).filter(z => z.spawnType === SpawnTypes.WAVE).length,
+        border: Array.from(zombieRegistry.values()).filter(z => z.spawnType === SpawnTypes.BORDER).length,
+        manual: Array.from(zombieRegistry.values()).filter(z => z.spawnType === SpawnTypes.MANUAL).length
+      }
+    };
+  }
+  
+  // ===== PUBLIC API =====
+  return {
+    // Registration
+    registerZombie,
+    unregisterZombie,
+    
+    // Target control
+    getZombieTarget,
+    
+    // Movement control
+    getMovementInstructions,
+    
+    // Updates
+    update,
+    
+    // Debug
+    getStatus,
+    getCurrentStrategy: () => currentStrategy,    // Spawn validation
+    validateSpawnPosition,
+    getCorrectedSpawnPosition,
+    getMinSpawnDistance: () => MIN_SPAWN_DISTANCE_FROM_STASH,
+    getMaxSpawnDistance: () => MAX_SPAWN_DISTANCE_FROM_STASH,
+    getPreferredSpawnDistance: () => PREFERRED_SPAWN_DISTANCE,
+    isWithinBounds,
+    isWithinSafeBounds,
+    clampToBounds,
+    getWorldBounds: () => ({ minX: WORLD_MIN_X, minY: WORLD_MIN_Y, maxX: WORLD_MAX_X, maxY: WORLD_MAX_Y }),
+
+    
+    // Constants
+    SpawnTypes,
+    Commands
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+

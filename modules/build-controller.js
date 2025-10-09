@@ -12,6 +12,7 @@ export function initBuildController(ctx) {
     buildings, // shared array from game.js
     getGridSizeForType,
     getBuildAssetsForKind,
+    getBuildingTierStats, // For getting tower range
     evaluateFootprintAt, // (kind, snapX, snapY, tilesW, tilesH, footW, footH) => { overall, perCell }
     adjustSnapToNeighbors, // optional: (kind, snapX, snapY, tilesW, tilesH) => {x,y}
   } = ctx || {};

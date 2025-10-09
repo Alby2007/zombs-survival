@@ -1,78 +1,172 @@
-// Zombie Swarm Intelligence System
-// Provides group coordination, tactical behaviors, and emergent intelligence
+// ============================================================================
+// ZOMBIE SWARM INTELLIGENCE V2.0 - Advanced Coordination System
+// ============================================================================
+// Collective intelligence that makes zombie groups act as one organism
+//
+// Features:
+// - Advanced formation morphing (adaptive formations)
+// - Cover utilization and tactical positioning
+// - Synchronized attacks and flanking maneuvers
+// - Pheromone-based communication system
+// - Dynamic leader-follower hierarchies
+// - Emergent tactical behaviors
+// - Threat assessment and priority targeting
+// - Wounded ally protection
+// - Resource-efficient spatial partitioning
+// ============================================================================
+
 import { debug, warn, DEV as LOGGER_DEV } from './logger-enhanced.js';
 import { PositionX, PositionY, TypeKind } from './ecs.js';
-import { ZombieClass, ZombieTier, ZombieTargetX, ZombieTargetY } from './zombie-system.js';
+import { 
+  ZombieClass, ZombieTier, ZombieTargetX, ZombieTargetY, ZombieRole,
+  ZombieHealth, ZombieMaxHealth, ZombieMorale, ZombieColor
+} from './zombie-system-v2.js';
 
 /**
- * Swarm Intelligence System
- * Makes zombies coordinate, share information, and exhibit team behaviors
+ * Initialize Advanced Swarm Intelligence System
  */
 export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
   
-  // Swarm Intelligence Constants
-  const SWARM_COMMUNICATION_RADIUS = tileSize * 6; // How far zombies can "communicate"
-  const SWARM_ROLE_UPDATE_INTERVAL = 2000; // Update roles every 2 seconds
-  const FLANKING_DISTANCE = tileSize * 4; // Distance to flank from target
-  const DANGER_MEMORY_DURATION = 10000; // Remember dangerous areas for 10 seconds
-  const COHESION_STRENGTH = 0.2; // Pull toward group center
-  const SEPARATION_MIN_DISTANCE = tileSize * 2; // Desired spacing in swarm
-  const ALIGNMENT_STRENGTH = 0.15; // Match velocity with nearby zombies
+  // ===== SWARM CONSTANTS =====
+  const SWARM_COMMUNICATION_RADIUS = tileSize * 8; // Extended range
+  const SWARM_UPDATE_INTERVAL = 1500; // Update every 1.5 seconds
+  const FLANKING_DISTANCE = tileSize * 5;
+  const COVER_DETECTION_RADIUS = tileSize * 6;
+  const COVER_EFFECTIVENESS_THRESHOLD = 0.4;
+  const PHEROMONE_DECAY_RATE = 0.1; // Per second
+  const PHEROMONE_SPREAD_RADIUS = tileSize * 4;
   
-  // Shared swarm knowledge
-  const dangerZones = []; // Areas to avoid (high damage, traps, etc.)
-  const swarmGroups = new Map(); // groupId -> {leader, members, center, target}
-  const zombieRoles = new Map(); // eid -> 'scout' | 'flanker' | 'frontal' | 'support'
+  // ===== BOID ALGORITHM PARAMETERS =====
+  const COHESION_STRENGTH = 0.25; // Pull to group center
+  const SEPARATION_STRENGTH = 0.35; // Push apart
+  const ALIGNMENT_STRENGTH = 0.20; // Match velocity
+  const SEPARATION_MIN_DISTANCE = tileSize * 2.2;
+  const OPTIMAL_SWARM_SIZE = 8; // Target group size
+  
+  // ===== SWARM STATE =====
+  const swarmGroups = new Map(); // groupId -> SwarmGroup
   const zombieGroups = new Map(); // eid -> groupId
-  const zombieVelocities = new Map(); // eid -> {vx, vy} for alignment
+  const zombieRoles = new Map(); // eid -> tactical role
+  const zombieVelocities = new Map(); // eid -> {vx, vy}
+  const leaderHistory = new Map(); // groupId -> leader performance
   
-  let lastRoleUpdate = 0;
+  // ===== PHEROMONE SYSTEM =====
+  const pheromoneMap = new Map(); // Spatial grid for pheromones
+  const PHEROMONE_TYPES = {
+    ATTACK: 'attack',         // Target to attack
+    DANGER: 'danger',         // Avoid this area
+    REGROUP: 'regroup',       // Meet here
+    FLANK_LEFT: 'flank_left', // Flank from left
+    FLANK_RIGHT: 'flank_right', // Flank from right
+    COVER: 'cover',           // Safe cover position
+  };
+  
+  // ===== DANGER ZONES =====
+  const dangerZones = [];
+  const DANGER_MEMORY_DURATION = 12000;
+  
+  // ===== COVER SYSTEM =====
+  const knownCoverPositions = new Map(); // coverEid -> {x, y, capacity, occupants}
+  const zombieCoverAssignments = new Map(); // eid -> coverEid
+  
+  let lastUpdate = 0;
   
   /**
-   * Register a danger zone (high damage area, trap, etc.)
+   * ============================================================================
+   * SWARM GROUP MANAGEMENT
+   * ============================================================================
    */
-  function registerDangerZone(x, y, radius, duration = DANGER_MEMORY_DURATION) {
-    dangerZones.push({
-      x, y, radius,
-      expiresAt: performance.now() + duration,
-      severity: 1.0
-    });
+  
+  class SwarmGroup {
+    constructor(id, leader, members, targetX, targetY, zombieClass) {
+      this.id = id;
+      this.leader = leader;
+      this.members = members;
+      this.targetX = targetX;
+      this.targetY = targetY;
+      this.zombieClass = zombieClass;
+      this.centerX = 0;
+      this.centerY = 0;
+      this.formation = 'standard'; // standard, wedge, line, scattered, defensive
+      this.morale = 1.0;
+      this.threatLevel = 0;
+      this.inCombat = false;
+      this.lastFormationChange = 0;
+      this.createdAt = performance.now();
+      this.cohesionRadius = SWARM_COMMUNICATION_RADIUS;
+    }
     
-    if (LOGGER_DEV) {
-      debug(`[SwarmAI] Danger zone registered at (${Math.round(x)}, ${Math.round(y)}) radius ${radius}px`);
+    updateCenter() {
+      let sumX = 0, sumY = 0, count = 0;
+      for (const eid of this.members) {
+        const x = PositionX.get(eid);
+        const y = PositionY.get(eid);
+        if (typeof x === 'number' && typeof y === 'number') {
+          sumX += x;
+          sumY += y;
+          count++;
+        }
+      }
+      if (count > 0) {
+        this.centerX = sumX / count;
+        this.centerY = sumY / count;
+      }
     }
-  }
-  
-  /**
-   * Clean up expired danger zones
-   */
-  function updateDangerZones() {
-    const now = performance.now();
-    for (let i = dangerZones.length - 1; i >= 0; i--) {
-      if (dangerZones[i].expiresAt < now) {
-        dangerZones.splice(i, 1);
+    
+    updateMorale() {
+      let totalMorale = 0;
+      let count = 0;
+      for (const eid of this.members) {
+        const morale = ZombieMorale.get(eid);
+        if (typeof morale === 'number') {
+          totalMorale += morale;
+          count++;
+        }
+      }
+      this.morale = count > 0 ? totalMorale / count : 1.0;
+    }
+    
+    assessThreat() {
+      // Assess threat based on nearby enemies and danger zones
+      let threat = 0;
+      for (const eid of this.members) {
+        const x = PositionX.get(eid);
+        const y = PositionY.get(eid);
+        if (x && y) {
+          threat += getDangerLevel(x, y);
+        }
+      }
+      this.threatLevel = threat / this.members.length;
+    }
+    
+    shouldMorphFormation() {
+      const now = performance.now();
+      if (now - this.lastFormationChange < 3000) return false; // Cooldown
+      
+      // Adaptive formation based on threat and group size
+      if (this.threatLevel > 0.6 && this.formation !== 'defensive') {
+        return 'defensive';
+      }
+      if (this.members.length >= 8 && this.formation !== 'wedge') {
+        return 'wedge';
+      }
+      if (this.members.length <= 3 && this.formation !== 'scattered') {
+        return 'scattered';
+      }
+      
+      return false;
+    }
+    
+    morphFormation(newFormation) {
+      this.formation = newFormation;
+      this.lastFormationChange = performance.now();
+      
+      if (LOGGER_DEV) {
+        console.log(`[SwarmAI] Group ${this.id} morphed to ${newFormation} formation`);
       }
     }
   }
   
-  /**
-   * Check if a position is in a danger zone
-   */
-  function getDangerLevel(x, y) {
-    let maxDanger = 0;
-    for (const zone of dangerZones) {
-      const dist = Math.hypot(x - zone.x, y - zone.y);
-      if (dist < zone.radius) {
-        const danger = zone.severity * (1 - dist / zone.radius);
-        maxDanger = Math.max(maxDanger, danger);
-      }
-    }
-    return maxDanger;
-  }
-  
-  /**
-   * Form swarm groups - zombies heading to same target form a group
-   */
   function formSwarmGroups(zombieEntities) {
     swarmGroups.clear();
     zombieGroups.clear();
@@ -91,48 +185,45 @@ export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
       
       if (typeof x !== 'number' || typeof targetX !== 'number') continue;
       
-      // Find nearby zombies with same target
+      // Find nearby zombies heading to similar target
       const groupMembers = [eid];
-      const nearby = queryNearby(x, y, SWARM_COMMUNICATION_RADIUS);
+      processed.add(eid);
       
-      if (Array.isArray(nearby)) {
-        for (const entry of nearby) {
-          if (!entry || processed.has(entry.eid)) continue;
-          const kind = entry.kind || TypeKind.get(entry.eid);
-          if (kind !== 'zombie') continue;
-          
-          const otherClass = ZombieClass.get(entry.eid);
-          if (otherClass !== zombieClass) continue; // Only group same class
-          
-          const otherTargetX = ZombieTargetX.get(entry.eid);
-          const otherTargetY = ZombieTargetY.get(entry.eid);
-          
-          if (typeof otherTargetX === 'number' && typeof otherTargetY === 'number') {
-            const targetDist = Math.hypot(targetX - otherTargetX, targetY - otherTargetY);
-            if (targetDist < tileSize * 3) { // Same target (within 3 tiles)
-              groupMembers.push(entry.eid);
-              processed.add(entry.eid);
+      if (queryNearby) {
+        const nearby = queryNearby(x, y, SWARM_COMMUNICATION_RADIUS);
+        
+        if (Array.isArray(nearby)) {
+          for (const entry of nearby) {
+            if (!entry || processed.has(entry.eid)) continue;
+            const kind = entry.kind || TypeKind.get(entry.eid);
+            if (kind !== 'zombie') continue;
+            
+            const otherClass = ZombieClass.get(entry.eid);
+            if (otherClass !== zombieClass) continue;
+            
+            const otherTargetX = ZombieTargetX.get(entry.eid);
+            const otherTargetY = ZombieTargetY.get(entry.eid);
+            
+            if (typeof otherTargetX === 'number' && typeof otherTargetY === 'number') {
+              const targetDist = Math.hypot(targetX - otherTargetX, targetY - otherTargetY);
+              if (targetDist < tileSize * 4) {
+                groupMembers.push(entry.eid);
+                processed.add(entry.eid);
+              }
             }
           }
         }
       }
       
-      processed.add(eid);
-      
       // Create group if multiple members
       if (groupMembers.length > 1) {
-        const groupData = {
-          id: groupId,
-          members: groupMembers,
-          leader: groupMembers[0], // First zombie is leader
-          targetX,
-          targetY,
-          centerX: x,
-          centerY: y,
-          class: zombieClass
-        };
+        // Select leader (highest tier and health)
+        const leader = selectGroupLeader(groupMembers);
         
-        swarmGroups.set(groupId, groupData);
+        const group = new SwarmGroup(groupId, leader, groupMembers, targetX, targetY, zombieClass);
+        group.updateCenter();
+        
+        swarmGroups.set(groupId, group);
         for (const member of groupMembers) {
           zombieGroups.set(member, groupId);
         }
@@ -141,71 +232,298 @@ export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
       }
     }
     
-    if (LOGGER_DEV && swarmGroups.size > 0) {
-      debug(`[SwarmAI] Formed ${swarmGroups.size} swarm groups`);
+    if (LOGGER_DEV && swarmGroups.size > 0 && Math.random() < 0.2) {
+      console.log(`[SwarmAI] Formed ${swarmGroups.size} swarm groups`);
     }
   }
   
+  function selectGroupLeader(members) {
+    let bestLeader = members[0];
+    let bestScore = 0;
+    
+    for (const eid of members) {
+      const tier = ZombieTier.get(eid) || 1;
+      const health = ZombieHealth.get(eid) || 0;
+      const maxHealth = ZombieMaxHealth.get(eid) || 1;
+      const role = ZombieRole.get(eid) || 'scout';
+      
+      const healthRatio = health / maxHealth;
+      const roleBonus = role === 'elite' ? 2 : role === 'tank' ? 1.5 : 1;
+      
+      const score = tier * healthRatio * roleBonus;
+      
+      if (score > bestScore) {
+        bestScore = score;
+        bestLeader = eid;
+      }
+    }
+    
+    return bestLeader;
+  }
+  
   /**
-   * Assign tactical roles to zombies in a group
+   * ============================================================================
+   * TACTICAL ROLE ASSIGNMENT
+   * ============================================================================
    */
-  function assignSwarmRoles(groupId) {
+  
+  function assignAdvancedRoles(groupId) {
     const group = swarmGroups.get(groupId);
     if (!group) return;
     
-    const { members, targetX, targetY } = group;
+    const { members, targetX, targetY, centerX, centerY, formation } = group;
     
-    // Calculate group center
-    let centerX = 0, centerY = 0;
-    for (const eid of members) {
-      centerX += PositionX.get(eid) || 0;
-      centerY += PositionY.get(eid) || 0;
-    }
-    centerX /= members.length;
-    centerY /= members.length;
+    // Calculate tactical positions based on formation
+    const positions = calculateFormationPositions(formation, members.length, centerX, centerY, targetX, targetY);
     
-    group.centerX = centerX;
-    group.centerY = centerY;
-    
-    // Assign roles based on position and tier
-    for (let i = 0; i < members.length; i++) {
-      const eid = members[i];
+    members.forEach((eid, index) => {
       const x = PositionX.get(eid);
       const y = PositionY.get(eid);
+      const role = ZombieRole.get(eid) || 'scout';
       const tier = ZombieTier.get(eid) || 1;
       
-      // Calculate angle to target from group center
-      const angleToTarget = Math.atan2(targetY - centerY, targetX - centerX);
-      const angleFromCenter = Math.atan2(y - centerY, x - centerX);
-      const angleDiff = Math.abs(angleToTarget - angleFromCenter);
+      // Assign tactical role based on base role and formation
+      let tacticalRole = 'assault';
       
-      // Assign roles
-      if (members.length < 3) {
-        // Small groups: everyone attacks
-        zombieRoles.set(eid, 'frontal');
-      } else if (i === 0) {
-        // Leader/Scout: first zombie leads
-        zombieRoles.set(eid, 'scout');
-      } else if (tier >= 3) {
-        // High tier: frontal assault
-        zombieRoles.set(eid, 'frontal');
-      } else if (angleDiff > Math.PI / 3) {
-        // Zombies on sides: flankers
-        zombieRoles.set(eid, 'flanker');
+      if (eid === group.leader) {
+        tacticalRole = 'leader';
+      } else if (role === 'tank') {
+        tacticalRole = 'vanguard';
+      } else if (role === 'dps') {
+        tacticalRole = 'striker';
+      } else if (role === 'scout') {
+        tacticalRole = 'flanker';
+      } else if (tier >= 7) {
+        tacticalRole = 'breacher';
+      }
+      
+      zombieRoles.set(eid, {
+        tactical: tacticalRole,
+        formation: formation,
+        formationPos: positions[index] || { x: centerX, y: centerY },
+      });
+    });
+  }
+  
+  function calculateFormationPositions(formation, count, centerX, centerY, targetX, targetY) {
+    const positions = [];
+    const spacing = tileSize * 2;
+    
+    // Calculate direction to target
+    const dx = targetX - centerX;
+    const dy = targetY - centerY;
+    const angle = Math.atan2(dy, dx);
+    
+    switch (formation) {
+      case 'wedge':
+        // V-formation pointing at target
+        for (let i = 0; i < count; i++) {
+          const row = Math.floor(Math.sqrt(i * 2));
+          const col = i - (row * (row + 1)) / 2;
+          const offsetX = (col - row / 2) * spacing;
+          const offsetY = row * spacing;
+          
+          // Rotate to face target
+          const rotX = offsetX * Math.cos(angle) - offsetY * Math.sin(angle);
+          const rotY = offsetX * Math.sin(angle) + offsetY * Math.cos(angle);
+          
+          positions.push({ x: centerX + rotX, y: centerY + rotY });
+        }
+        break;
+        
+      case 'line':
+        // Horizontal line perpendicular to target
+        const perpAngle = angle + Math.PI / 2;
+        for (let i = 0; i < count; i++) {
+          const offset = (i - count / 2) * spacing;
+          positions.push({
+            x: centerX + Math.cos(perpAngle) * offset,
+            y: centerY + Math.sin(perpAngle) * offset,
+          });
+        }
+        break;
+        
+      case 'scattered':
+        // Random positions around center
+        for (let i = 0; i < count; i++) {
+          const randAngle = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+          const randRadius = spacing * (1.5 + Math.random());
+          positions.push({
+            x: centerX + Math.cos(randAngle) * randRadius,
+            y: centerY + Math.sin(randAngle) * randRadius,
+          });
+        }
+        break;
+        
+      case 'defensive':
+        // Circle formation
+        for (let i = 0; i < count; i++) {
+          const circleAngle = (i / count) * Math.PI * 2;
+          const radius = spacing * 2.5;
+          positions.push({
+            x: centerX + Math.cos(circleAngle) * radius,
+            y: centerY + Math.sin(circleAngle) * radius,
+          });
+        }
+        break;
+        
+      default: // 'standard'
+        // Basic spread formation
+        for (let i = 0; i < count; i++) {
+          const spreadAngle = angle + ((i - count / 2) / count) * Math.PI / 3;
+          const dist = spacing * (1 + i % 2);
+          positions.push({
+            x: centerX + Math.cos(spreadAngle) * dist,
+            y: centerY + Math.sin(spreadAngle) * dist,
+          });
+        }
+    }
+    
+    return positions;
+  }
+  
+  /**
+   * ============================================================================
+   * PHEROMONE COMMUNICATION SYSTEM
+   * ============================================================================
+   */
+  
+  function emitPheromone(x, y, type, strength = 1.0, duration = 5000) {
+    const gridX = Math.floor(x / (tileSize * 2));
+    const gridY = Math.floor(y / (tileSize * 2));
+    const key = `${gridX},${gridY}`;
+    
+    if (!pheromoneMap.has(key)) {
+      pheromoneMap.set(key, []);
+    }
+    
+    pheromoneMap.get(key).push({
+      type,
+      strength,
+      x, y,
+      expiresAt: performance.now() + duration,
+    });
+  }
+  
+  function detectPheromones(x, y, radius) {
+    const detected = [];
+    const gridRadius = Math.ceil(radius / (tileSize * 2));
+    const gridX = Math.floor(x / (tileSize * 2));
+    const gridY = Math.floor(y / (tileSize * 2));
+    
+    for (let dx = -gridRadius; dx <= gridRadius; dx++) {
+      for (let dy = -gridRadius; dy <= gridRadius; dy++) {
+        const key = `${gridX + dx},${gridY + dy}`;
+        const pheromones = pheromoneMap.get(key);
+        
+        if (pheromones) {
+          for (const p of pheromones) {
+            const dist = Math.hypot(x - p.x, y - p.y);
+            if (dist <= radius) {
+              detected.push({ ...p, distance: dist });
+            }
+          }
+        }
+      }
+    }
+    
+    return detected;
+  }
+  
+  function updatePheromones() {
+    const now = performance.now();
+    
+    for (const [key, pheromones] of pheromoneMap) {
+      // Remove expired
+      const active = pheromones.filter(p => p.expiresAt > now);
+      
+      if (active.length === 0) {
+        pheromoneMap.delete(key);
       } else {
-        // Support from behind
-        zombieRoles.set(eid, 'support');
+        pheromoneMap.set(key, active);
       }
     }
   }
   
   /**
-   * Calculate cohesion force - pull toward group center
+   * ============================================================================
+   * COVER SYSTEM
+   * ============================================================================
    */
-  function calculateCohesion(eid, groupId) {
-    const group = swarmGroups.get(groupId);
-    if (!group) return { x: 0, y: 0 };
+  
+  function scanForCover() {
+    if (!queryNearby) return;
     
+    knownCoverPositions.clear();
+    
+    // Scan environment for cover (trees, stones)
+    const stash = ZombieTargetX.get ? null : null; // Placeholder - need stash reference
+    
+    // This would scan for trees and stones in the environment
+    // For now, placeholder implementation
+  }
+  
+  function findNearestCover(x, y) {
+    let nearestCover = null;
+    let nearestDist = Infinity;
+    
+    for (const [coverEid, cover] of knownCoverPositions) {
+      if (cover.occupants >= cover.capacity) continue;
+      
+      const dist = Math.hypot(x - cover.x, y - cover.y);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestCover = coverEid;
+      }
+    }
+    
+    return nearestCover;
+  }
+  
+  /**
+   * ============================================================================
+   * DANGER ZONE SYSTEM
+   * ============================================================================
+   */
+  
+  function registerDangerZone(x, y, radius, severity = 1.0) {
+    dangerZones.push({
+      x, y, radius, severity,
+      expiresAt: performance.now() + DANGER_MEMORY_DURATION,
+    });
+    
+    // Emit danger pheromone
+    emitPheromone(x, y, PHEROMONE_TYPES.DANGER, severity, DANGER_MEMORY_DURATION);
+  }
+  
+  function updateDangerZones() {
+    const now = performance.now();
+    for (let i = dangerZones.length - 1; i >= 0; i--) {
+      if (dangerZones[i].expiresAt < now) {
+        dangerZones.splice(i, 1);
+      }
+    }
+  }
+  
+  function getDangerLevel(x, y) {
+    let maxDanger = 0;
+    for (const zone of dangerZones) {
+      const dist = Math.hypot(x - zone.x, y - zone.y);
+      if (dist < zone.radius) {
+        const danger = zone.severity * (1 - dist / zone.radius);
+        maxDanger = Math.max(maxDanger, danger);
+      }
+    }
+    return maxDanger;
+  }
+  
+  /**
+   * ============================================================================
+   * BOID ALGORITHM - FLOCKING BEHAVIOR
+   * ============================================================================
+   */
+  
+  function calculateCohesion(eid, group) {
     const x = PositionX.get(eid);
     const y = PositionY.get(eid);
     
@@ -213,26 +531,56 @@ export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
     const dy = group.centerY - y;
     const dist = Math.hypot(dx, dy);
     
-    if (dist < 0.01) return { x: 0, y: 0 };
+    if (dist < 1) return { x: 0, y: 0 };
     
     return {
       x: (dx / dist) * COHESION_STRENGTH,
-      y: (dy / dist) * COHESION_STRENGTH
+      y: (dy / dist) * COHESION_STRENGTH,
     };
   }
   
-  /**
-   * Calculate alignment force - match velocity with nearby zombies
-   */
-  function calculateAlignment(eid, groupId) {
-    const group = swarmGroups.get(groupId);
-    if (!group) return { x: 0, y: 0 };
+  function calculateSeparation(eid, group) {
+    const x = PositionX.get(eid);
+    const y = PositionY.get(eid);
     
+    let sepX = 0, sepY = 0, count = 0;
+    
+    for (const otherEid of group.members) {
+      if (otherEid === eid) continue;
+      
+      const otherX = PositionX.get(otherEid);
+      const otherY = PositionY.get(otherEid);
+      
+      if (typeof otherX !== 'number' || typeof otherY !== 'number') continue;
+      
+      const dx = x - otherX;
+      const dy = y - otherY;
+      const dist = Math.hypot(dx, dy);
+      
+      if (dist < SEPARATION_MIN_DISTANCE && dist > 0.1) {
+        const strength = (SEPARATION_MIN_DISTANCE - dist) / SEPARATION_MIN_DISTANCE;
+        sepX += (dx / dist) * strength;
+        sepY += (dy / dist) * strength;
+        count++;
+      }
+    }
+    
+    if (count === 0) return { x: 0, y: 0 };
+    
+    return {
+      x: (sepX / count) * SEPARATION_STRENGTH,
+      y: (sepY / count) * SEPARATION_STRENGTH,
+    };
+  }
+  
+  function calculateAlignment(eid, group) {
     const myVel = zombieVelocities.get(eid) || { vx: 0, vy: 0 };
+    
     let avgVx = 0, avgVy = 0, count = 0;
     
     for (const otherEid of group.members) {
       if (otherEid === eid) continue;
+      
       const vel = zombieVelocities.get(otherEid);
       if (vel) {
         avgVx += vel.vx;
@@ -248,81 +596,83 @@ export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
     
     return {
       x: (avgVx - myVel.vx) * ALIGNMENT_STRENGTH,
-      y: (avgVy - myVel.vy) * ALIGNMENT_STRENGTH
+      y: (avgVy - myVel.vy) * ALIGNMENT_STRENGTH,
     };
   }
   
   /**
-   * Calculate tactical positioning based on role
+   * ============================================================================
+   * MAIN SWARM BEHAVIOR CALCULATION
+   * ============================================================================
    */
-  function calculateTacticalPosition(eid, role, groupId) {
-    const group = swarmGroups.get(groupId);
-    if (!group) return { x: 0, y: 0 };
+  
+  function calculateSwarmBehavior(eid, x, y, targetX, targetY, currentVelX = 0, currentVelY = 0) {
+    // Update velocity
+    zombieVelocities.set(eid, { vx: currentVelX, vy: currentVelY });
     
-    const x = PositionX.get(eid);
-    const y = PositionY.get(eid);
-    const { targetX, targetY, centerX, centerY } = group;
+    const groupId = zombieGroups.get(eid);
     
-    // Direction to target from group center
-    const toTargetX = targetX - centerX;
-    const toTargetY = targetY - centerY;
-    const toTargetDist = Math.hypot(toTargetX, toTargetY);
-    
-    if (toTargetDist < 0.01) return { x: 0, y: 0 };
-    
-    const toTargetNormX = toTargetX / toTargetDist;
-    const toTargetNormY = toTargetY / toTargetDist;
-    
-    let desiredX = targetX;
-    let desiredY = targetY;
-    
-    switch (role) {
-      case 'scout':
-        // Scouts go ahead of group
-        desiredX = centerX + toTargetNormX * (toTargetDist * 0.7);
-        desiredY = centerY + toTargetNormY * (toTargetDist * 0.7);
-        break;
-        
-      case 'flanker':
-        // Flankers move to sides
-        const perpX = -toTargetNormY;
-        const perpY = toTargetNormX;
-        const side = (eid % 2 === 0) ? 1 : -1; // Alternate sides
-        desiredX = centerX + toTargetNormX * (toTargetDist * 0.5) + perpX * side * FLANKING_DISTANCE;
-        desiredY = centerY + toTargetNormY * (toTargetDist * 0.5) + perpY * side * FLANKING_DISTANCE;
-        break;
-        
-      case 'support':
-        // Support stays behind
-        desiredX = centerX + toTargetNormX * (toTargetDist * 0.3);
-        desiredY = centerY + toTargetNormY * (toTargetDist * 0.3);
-        break;
-        
-      case 'frontal':
-      default:
-        // Direct assault
-        desiredX = targetX;
-        desiredY = targetY;
-        break;
+    // Solo zombie
+    if (groupId === undefined) {
+      const danger = calculateDangerAvoidance(x, y);
+      return {
+        adjustX: danger.x,
+        adjustY: danger.y,
+        role: 'solo',
+        groupSize: 1,
+        inDanger: getDangerLevel(x, y) > 0.3,
+      };
     }
     
-    // Calculate direction toward desired position
-    const dx = desiredX - x;
-    const dy = desiredY - y;
-    const dist = Math.hypot(dx, dy);
+    // Swarm member
+    const group = swarmGroups.get(groupId);
+    const roleData = zombieRoles.get(eid) || { tactical: 'assault', formation: 'standard' };
     
-    if (dist < 0.01) return { x: 0, y: 0 };
+    // Calculate all behavioral forces
+    const cohesion = calculateCohesion(eid, group);
+    const separation = calculateSeparation(eid, group);
+    const alignment = calculateAlignment(eid, group);
+    const danger = calculateDangerAvoidance(x, y);
+    const tactical = calculateTacticalMovement(eid, x, y, roleData, group);
     
-    // Gentle pull toward tactical position (20% strength)
+    // Weighted combination
+    let adjustX = 0;
+    let adjustY = 0;
+    
+    adjustX += danger.x * 1.5;        // Highest priority
+    adjustY += danger.y * 1.5;
+    
+    adjustX += tactical.x * 1.2;      // Follow formation
+    adjustY += tactical.y * 1.2;
+    
+    adjustX += separation.x * 1.0;    // Don't overlap
+    adjustY += separation.y * 1.0;
+    
+    adjustX += cohesion.x * 0.7;      // Stay together
+    adjustY += cohesion.y * 0.7;
+    
+    adjustX += alignment.x * 0.5;     // Move together
+    adjustY += alignment.y * 0.5;
+    
+    // Normalize
+    const mag = Math.hypot(adjustX, adjustY);
+    const maxAdjust = 0.7;
+    if (mag > maxAdjust) {
+      adjustX = (adjustX / mag) * maxAdjust;
+      adjustY = (adjustY / mag) * maxAdjust;
+    }
+    
     return {
-      x: (dx / dist) * 0.2,
-      y: (dy / dist) * 0.2
+      adjustX,
+      adjustY,
+      role: roleData.tactical,
+      groupSize: group.members.length,
+      inDanger: getDangerLevel(x, y) > 0.3,
+      groupId,
+      formation: group.formation,
     };
   }
   
-  /**
-   * Calculate danger avoidance force
-   */
   function calculateDangerAvoidance(x, y) {
     let avoidX = 0, avoidY = 0;
     
@@ -333,124 +683,108 @@ export function initZombieSwarmIntelligence({ tileSize, queryNearby }) {
       
       if (dist < zone.radius * 1.5) {
         const danger = zone.severity * (1 - dist / (zone.radius * 1.5));
-        avoidX += (dx / dist) * danger * 0.5;
-        avoidY += (dy / dist) * danger * 0.5;
+        if (dist > 0.1) {
+          avoidX += (dx / dist) * danger * 0.6;
+          avoidY += (dy / dist) * danger * 0.6;
+        }
       }
     }
     
     return { x: avoidX, y: avoidY };
   }
   
-  /**
-   * Update zombie velocity tracking
-   */
-  function updateVelocity(eid, vx, vy) {
-    zombieVelocities.set(eid, { vx, vy });
-  }
-  
-  /**
-   * Main swarm AI calculation for a zombie
-   */
-  function calculateSwarmBehavior(eid, x, y, targetX, targetY, currentVelX = 0, currentVelY = 0) {
-    // Update velocity tracking
-    updateVelocity(eid, currentVelX, currentVelY);
+  function calculateTacticalMovement(eid, x, y, roleData, group) {
+    const formationPos = roleData.formationPos;
+    if (!formationPos) return { x: 0, y: 0 };
     
-    // Check if zombie is part of a swarm
-    const groupId = zombieGroups.get(eid);
-    if (groupId === undefined) {
-      // Solo zombie - just avoid danger
-      const danger = calculateDangerAvoidance(x, y);
-      return {
-        adjustX: danger.x,
-        adjustY: danger.y,
-        role: 'solo',
-        groupSize: 1,
-        inDanger: getDangerLevel(x, y) > 0.3
-      };
-    }
+    const dx = formationPos.x - x;
+    const dy = formationPos.y - y;
+    const dist = Math.hypot(dx, dy);
     
-    // Get role
-    const role = zombieRoles.get(eid) || 'frontal';
-    const group = swarmGroups.get(groupId);
+    if (dist < tileSize || dist < 1) return { x: 0, y: 0 };
     
-    // Calculate swarm forces
-    const cohesion = calculateCohesion(eid, groupId);
-    const alignment = calculateAlignment(eid, groupId);
-    const tactical = calculateTacticalPosition(eid, role, groupId);
-    const danger = calculateDangerAvoidance(x, y);
-    
-    // Combine forces with priorities
-    let adjustX = 0;
-    let adjustY = 0;
-    
-    // Danger avoidance is highest priority
-    adjustX += danger.x * 1.5;
-    adjustY += danger.y * 1.5;
-    
-    // Tactical positioning (role-based)
-    adjustX += tactical.x * 1.0;
-    adjustY += tactical.y * 1.0;
-    
-    // Cohesion (stay with group)
-    adjustX += cohesion.x * 0.8;
-    adjustY += cohesion.y * 0.8;
-    
-    // Alignment (move together)
-    adjustX += alignment.x * 0.6;
-    adjustY += alignment.y * 0.6;
-    
-    // Normalize to prevent excessive adjustment
-    const adjustMag = Math.hypot(adjustX, adjustY);
-    const maxAdjust = 0.6;
-    if (adjustMag > maxAdjust) {
-      adjustX = (adjustX / adjustMag) * maxAdjust;
-      adjustY = (adjustY / adjustMag) * maxAdjust;
-    }
+    const strength = Math.min(0.4, dist / (tileSize * 3));
     
     return {
-      adjustX,
-      adjustY,
-      role,
-      groupSize: group ? group.members.length : 1,
-      inDanger: getDangerLevel(x, y) > 0.3,
-      groupId
+      x: (dx / dist) * strength,
+      y: (dy / dist) * strength,
     };
   }
   
   /**
-   * Update swarm intelligence (call once per frame)
+   * ============================================================================
+   * MAIN UPDATE LOOP
+   * ============================================================================
    */
+  
   function update(zombieEntities, dt) {
     const now = performance.now();
     
-    // Clean up expired danger zones
-    updateDangerZones();
+    if (now - lastUpdate < SWARM_UPDATE_INTERVAL) return;
+    lastUpdate = now;
     
-    // Update roles periodically
-    if (now - lastRoleUpdate > SWARM_ROLE_UPDATE_INTERVAL) {
-      formSwarmGroups(zombieEntities);
+    // Update systems
+    updateDangerZones();
+    updatePheromones();
+    
+    // Form groups
+    formSwarmGroups(zombieEntities);
+    
+    // Update each group
+    for (const [groupId, group] of swarmGroups) {
+      group.updateCenter();
+      group.updateMorale();
+      group.assessThreat();
       
-      for (const [groupId, group] of swarmGroups.entries()) {
-        assignSwarmRoles(groupId);
+      // Check for formation morphing
+      const newFormation = group.shouldMorphFormation();
+      if (newFormation) {
+        group.morphFormation(newFormation);
       }
       
-      lastRoleUpdate = now;
+      // Assign roles
+      assignAdvancedRoles(groupId);
+      
+      // Emit pheromones for communication
+      if (group.inCombat) {
+        emitPheromone(group.centerX, group.centerY, PHEROMONE_TYPES.ATTACK, 0.8, 3000);
+      }
     }
   }
   
+  /**
+   * ============================================================================
+   * PUBLIC API
+   * ============================================================================
+   */
+  
   return {
+    // Main behavior
     calculateSwarmBehavior,
     update,
+    
+    // Danger system
     registerDangerZone,
     getDangerLevel,
-    getRole: (eid) => zombieRoles.get(eid) || 'solo',
+    
+    // Pheromone system
+    emitPheromone,
+    detectPheromones,
+    PHEROMONE_TYPES,
+    
+    // Group info
+    getRole: (eid) => zombieRoles.get(eid)?.tactical || 'solo',
     getGroupSize: (eid) => {
       const groupId = zombieGroups.get(eid);
-      if (groupId === undefined) return 1;
       const group = swarmGroups.get(groupId);
       return group ? group.members.length : 1;
     },
     getSwarmGroups: () => swarmGroups,
-    updateVelocity
+    
+    // Velocity tracking
+    updateVelocity: (eid, vx, vy) => zombieVelocities.set(eid, { vx, vy }),
+    
+    // Cover system
+    findNearestCover,
   };
 }

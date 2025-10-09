@@ -1,0 +1,13 @@
+  debug('[OVERLORD] 🧠 Grand Zombie Overlord awakened - All zombies now under strategic command');
+  
+  // Initialize Overlord Zombie Controller - Centralized zombie command
+  const zombieController = initOverlordZombieController({
+    tileSize,
+    queryNearby,
+    getOverlord: () => overlord,
+    getSwarmAI: () => swarmAI,
+    getZombieAI: () => zombieAI
+  });
+  debug('[ZombieController] 🎮 Overlord Zombie Controller initialized');
+  
+  /**

@@ -28,7 +28,7 @@ import { initBuildingUpgrade } from './modules/building-upgrade.js';
 import { initResourceGeneration } from './modules/resource-generation.js';
 import { BuildingTier, BuildingYaw, BuildingHealth, BuildingMaxHealth } from './modules/ecs.js';
 import { getBuildingAssetPath, getBuildingTierStats } from './modules/buildings/index.js';
-import { initZombieSystem, ZombieHealth, ZombieVelocityX, ZombieVelocityY } from './modules/zombie-system.js';
+import { initZombieSystemV2 as initZombieSystem, ZombieHealth, ZombieVelocityX, ZombieVelocityY } from './modules/zombie-system-v2.js';
 import { initDayNightSystem } from './modules/day-night-system.js';
 import { initWaveSystem } from './modules/wave-system-v2.js';
 import { composeGoldmine, composeMage, composeBomb, composeArrow, composeCannon, composeMelee, setWallElAsset, setEntityElAssetForKind } from './modules/dom-sprites.js';
@@ -46,6 +46,14 @@ import { createAimDebugOverlay } from './modules/aim-debug-overlay.js';
 import eventBus, { GameEvents } from './modules/event-bus.js';
 import ecsManager, { query, iterate, invalidateECSCaches } from './modules/ecs-enhanced.js';
 import { createCanvasTooltipSystem } from './modules/canvas-tooltip-system.js';
+import { createCraftingSystem } from './modules/crafting-system.js';
+import { createNatureSpawningSystem } from './modules/nature-spawning.js';
+import { createGrid17BorderDefense } from './modules/grid17-border-defense.js';
+import { createBuildingPlacementSystem } from './modules/building-placement.js';
+import { createSettingsMenu } from './modules/settings-menu.js';
+import { createViewportCullingSystem } from './modules/viewport-culling.js';
+import { createPlayerMovementSystem } from './modules/player-movement.js';
+import { createAdminZombieSpawner } from './modules/admin-zombie-spawner.js';
 
 // Global error handlers to prevent crashes
 window.addEventListener('error', (event) => {
@@ -427,6 +435,18 @@ window.addEventListener('DOMContentLoaded', () => {
   let dayLabelCache = '1';
   let movementFrozenUntil = 0; // Timestamp when movement becomes allowed
 
+  // Wave auto-advance setting (persisted to localStorage)
+  let waveAutoAdvance = false;
+  try {
+    const savedAutoAdvance = localStorage.getItem('waveAutoAdvance');
+    if (savedAutoAdvance === 'true') {
+      waveAutoAdvance = true;
+      debug('[Wave] Auto-advance loaded from localStorage: ENABLED');
+    }
+  } catch (e) {
+    warn('[Wave] Could not load autoAdvance from localStorage:', e);
+  }
+
   // --- Nature (trees/stones) spawning - using constants from modules/constants.js ---
 
   /**
@@ -514,375 +534,11 @@ window.addEventListener('DOMContentLoaded', () => {
     rebuildCollisionHash();
   }
 
-  /**
-   * Spawn trees and stones across the world in a grid pattern
-   * Trees spawn in groves, stones spawn individually
-   * Enforces 5-tile OOB buffer zone
-   */
-  function spawnNatureNodes() {
-    const worldW = CONST.WORLD_COLS * tileSize;
-    const worldH = CONST.WORLD_ROWS * tileSize;
-    const padX = Math.round(worldW / CONST.NATURE_GRID_COLS * CONST.NATURE_PAD_PCT);
-    const padY = Math.round(worldH / CONST.NATURE_GRID_ROWS * CONST.NATURE_PAD_PCT);
-    const cellW = worldW / CONST.NATURE_GRID_COLS;
-    const cellH = worldH / CONST.NATURE_GRID_ROWS;
-
-    // Helpers
-    const rand = (a, b) => a + Math.random() * (b - a);
-    const tooClose = (x, y, minDist) => natureNodes.some(n => Math.hypot(x - n.x, y - n.y) < minDist);
-    // Keep nature nodes at least 5 tiles from world boundaries (OOB buffer)
-    const OOB_BUFFER = tileSize * 5;
-    const isInOOBBuffer = (x, y) => (x < OOB_BUFFER || x > worldW - OOB_BUFFER || y < OOB_BUFFER || y > worldH - OOB_BUFFER);
-    
-    // Grid 17 exclusion zone: no nature on border lines ± 15 tiles
-    // Grid 17 is bottom-left: row 5 (index 4), col 1 (index 0)
-    // Minimap is 4 cols × 5 rows
-    const GRID_BUFFER = tileSize * 15; // 15 tiles buffer (600px)
-    const minimapCols = 4;
-    const minimapRows = 5;
-    const gridCellW = worldW / minimapCols;
-    const gridCellH = worldH / minimapRows;
-    
-    // Grid 17 boundaries (col 0, row 4)
-    const grid17Left = 0;
-    const grid17Right = gridCellW;
-    const grid17Top = 28700; // Custom top border at Y=28,700px (717.5 tiles)
-    const grid17Bottom = worldH;
-    
-    const isNearGrid17Border = (x, y) => {
-      // Check if near right border of grid 17 (vertical line at gridCellW = 8500px)
-      // This line separates grid 17 from grid 18, so check on BOTH sides
-      const rightBorderX = gridCellW;
-      const distToRightBorder = Math.abs(x - rightBorderX);
-      
-      if (distToRightBorder <= GRID_BUFFER && y >= grid17Top - GRID_BUFFER && y <= grid17Bottom) {
-        // Uncomment for debugging: debug(`[Grid17] Blocked at (${x}, ${y}) - near right border (dist=${distToRightBorder.toFixed(1)}px)`);
-        return true; // Near right border (affects grid 17 and grid 18)
-      }
-      
-      // Check if near top border of grid 17 (horizontal line at gridCellH * 4 = 27200px)
-      // This line separates grid 17 from grid 13, so check on BOTH sides
-      const topBorderY = grid17Top;
-      const distToTopBorder = Math.abs(y - topBorderY);
-      
-      if (distToTopBorder <= GRID_BUFFER && x >= grid17Left && x <= grid17Right + GRID_BUFFER) {
-        // Uncomment for debugging: debug(`[Grid17] Blocked at (${x}, ${y}) - near top border (dist=${distToTopBorder.toFixed(1)}px)`);
-        return true; // Near top border (affects grid 17 and grid 13)
-      }
-      
-      return false;
-    };
-    
-    if (LOGGER_DEV) {
-      debug(`[Nature] World: ${worldW}x${worldH}, OOB_BUFFER: ${OOB_BUFFER}, Grid17 exclusion: ${GRID_BUFFER}px from borders`);
-      debug(`[Grid17] Right border at X=${gridCellW}px (${gridCellW/tileSize} tiles), exclusion zone: ${gridCellW - GRID_BUFFER} to ${gridCellW + GRID_BUFFER}`);
-      debug(`[Grid17] Top border at Y=${gridCellH * 4}px (${(gridCellH * 4)/tileSize} tiles), exclusion zone: ${gridCellH * 4 - GRID_BUFFER} to ${gridCellH * 4 + GRID_BUFFER}`);
-    }
-    const pushNodeInCell = (type, c, r) => {
-      const x0 = c * cellW + padX;
-      const y0 = r * cellH + padY;
-      const x1 = (c + 1) * cellW - padX;
-      const y1 = (r + 1) * cellH - padY;
-      const MIN_DIST = Math.max(8, Math.min(cellW, cellH) * 0.10);
-      let tries = 0, x = 0, y = 0;
-      do { x = Math.round(rand(x0, x1)); y = Math.round(rand(y0, y1)); tries++; } while (tries < 25 && (tooClose(x, y, MIN_DIST) || isInOOBBuffer(x, y) || isNearGrid17Border(x, y)));
-      if (tries >= 25 && (isInOOBBuffer(x, y) || isNearGrid17Border(x, y))) return; // Skip if couldn't find valid position
-      const el = document.createElement('div');
-      el.className = `entity nature ${type}`;
-      el.style.position = 'absolute';
-      el.style.backgroundRepeat = 'no-repeat';
-      el.style.backgroundSize = '100% 100%';
-      el.style.pointerEvents = 'none';
-      el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
-      el.style.willChange = 'transform';
-      el.style.backgroundImage = (type === 'tree')
-        ? "url('assets/map/nature/entities-tree.svg')"
-        : "url('assets/map/nature/entities-stone.svg')";
-      const node = { type, x, y, el };
-      node.eid = ecsCreateNatureNode(type, x, y, el);
-      natureNodes.push(node);
-      if (entitiesEl) entitiesEl.appendChild(el);
-    };
-    // Trees clusters
-    function sampleGroveSize() { const r = Math.random() * 8; if (r < 1) return 1; if (r < 4) return 2; if (r < 7) return 3; return 4; }
-    const pushTreeGroveInCell = (c, r, remainingTrees) => {
-      const x0 = c * cellW + padX, y0 = r * cellH + padY;
-      const x1 = (c + 1) * cellW - padX, y1 = (r + 1) * cellH - padY;
-      // Find grove center that respects OOB buffer
-      let cx = 0, cy = 0, tries = 0;
-      do {
-        cx = Math.round(rand(x0, x1));
-        cy = Math.round(rand(y0, y1));
-        tries++;
-      } while (tries < 25 && (isInOOBBuffer(cx, cy) || isNearGrid17Border(cx, cy)));
-      if (tries >= 25 && (isInOOBBuffer(cx, cy) || isNearGrid17Border(cx, cy))) return 0; // Skip entire grove if can't find valid center
-      
-      const desired = sampleGroveSize();
-      const count = Math.max(1, Math.min(desired, remainingTrees));
-      const MIN_DIST = Math.max(8, Math.min(cellW, cellH) * 0.10);
-      const MIN_DIST_CLUSTER = Math.max(20, Math.round(MIN_DIST * 0.6));
-      const clusterRadius = Math.max(12, Math.round(Math.min(cellW, cellH) * 0.18));
-      let placed = 0;
-      for (let i = 0; i < count; i++) {
-        let tries = 0, ax = 0, ay = 0;
-        do {
-          const ang = Math.random() * Math.PI * 2;
-          const rad = Math.random() * clusterRadius;
-          ax = Math.round(cx + Math.cos(ang) * rad);
-          ay = Math.round(cy + Math.sin(ang) * rad);
-          tries++;
-        } while (tries < 25 && (tooClose(ax, ay, MIN_DIST) || tooClose(ax, ay, MIN_DIST_CLUSTER) || isInOOBBuffer(ax, ay) || isNearGrid17Border(ax, ay)));
-        if (tries >= 25 && (isInOOBBuffer(ax, ay) || isNearGrid17Border(ax, ay))) continue; // Skip if in restricted zone
-        // Create node at (ax, ay)
-        const el = document.createElement('div');
-        el.className = 'entity nature tree';
-        el.style.position = 'absolute';
-        el.style.backgroundRepeat = 'no-repeat';
-        el.style.backgroundSize = '100% 100%';
-        el.style.pointerEvents = 'none';
-        el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))';
-        el.style.willChange = 'transform';
-        el.style.backgroundImage = "url('assets/map/nature/entities-tree.svg')";
-        const node = { type: 'tree', x: ax, y: ay, el };
-        node.eid = ecsCreateNatureNode('tree', ax, ay, el);
-        natureNodes.push(node);
-        if (entitiesEl) entitiesEl.appendChild(el);
-        placed++;
-      }
-      return placed;
-    };
-
-    // Clear previous nodes (but preserve OOB trees)
-    const oobTrees = natureNodes.filter(n => n.isOOB);
-    debug(`[Nature] Preserving ${oobTrees.length} OOB trees, clearing ${natureNodes.length - oobTrees.length} regular nodes`);
-    for (const n of natureNodes) { 
-      if (!n.isOOB && n.el && n.el.parentElement) {
-        n.el.parentElement.removeChild(n.el); 
-      }
-    }
-    natureNodes.length = 0;
-    // Restore OOB trees
-    natureNodes.push(...oobTrees);
-
-    for (let r = 0; r < CONST.NATURE_GRID_ROWS; r++) {
-      for (let c = 0; c < CONST.NATURE_GRID_COLS; c++) {
-        // Trees as groves
-        let placedTrees = 0;
-        while (placedTrees < CONST.TREES_PER_CELL) placedTrees += pushTreeGroveInCell(c, r, CONST.TREES_PER_CELL - placedTrees);
-        // Stones as individuals
-        for (let i = 0; i < CONST.STONES_PER_CELL; i++) pushNodeInCell('stone', c, r);
-      }
-    }
-    layoutNatureNodes();
-    
-    // Verify no nodes in buffer zone and log min/max positions
-    const violators = natureNodes.filter(n => isInOOBBuffer(n.x, n.y));
-    const grid17Violators = natureNodes.filter(n => !n.isOOB && isNearGrid17Border(n.x, n.y));
-    const xCoords = natureNodes.map(n => n.x);
-    const yCoords = natureNodes.map(n => n.y);
-    const minX = Math.min(...xCoords), maxX = Math.max(...xCoords);
-    const minY = Math.min(...yCoords), maxY = Math.max(...yCoords);
-    debug(`[Nature] Spawned ${natureNodes.length} nodes. Range: x=[${minX}, ${maxX}], y=[${minY}, ${maxY}]`);
-    if (violators.length > 0) {
-      warn(`[Nature] ⚠️ WARNING: ${violators.length} nodes in OOB buffer!`, violators.slice(0, 10).map(n => `${n.type}@(${n.x},${n.y})`));
-    } else {
-      debug(`[Nature] ✓ All nodes respect ${OOB_BUFFER}px buffer`);
-    }
-    if (grid17Violators.length > 0) {
-      warn(`[Grid17] ⚠️ WARNING: ${grid17Violators.length} nodes in Grid 17 border zone!`, grid17Violators.slice(0, 10).map(n => `${n.type}@(${n.x},${n.y})`));
-    } else if (LOGGER_DEV) {
-      debug(`[Grid17] ✓ All nodes respect Grid 17 border exclusion zone`);
-    }
-    
-    // Populate Grid 17 borders with OOB trees
-    spawnGrid17BorderTrees(GRID_BUFFER, gridCellW, grid17Top, grid17Bottom, worldW, worldH);
-  }
+  // Initialize nature spawning system (modularized) - forward declaration
+  let NatureSpawning = null;
   
-  function spawnGrid17BorderTrees(buffer, rightBorderX, topBorderY, bottomY, worldW, worldH) {
-    const treesSpawned = [];
-    const MIN_TREE_SPACING = tileSize * 3.2; // 3.2 tiles between trees (+25% density, still walkable)
-    const CLUSTER_SIZE = 2 + Math.floor(Math.random() * 3); // 2-4 trees per cluster
-    
-    // Helper to check if position is too close to existing trees
-    const tooCloseToTree = (x, y) => {
-      return treesSpawned.some(t => Math.hypot(x - t.x, y - t.y) < MIN_TREE_SPACING);
-    };
-    
-    // Spawn trees along RIGHT BORDER (vertical line at rightBorderX)
-    // Y range: from topBorderY to bottomY
-    const rightBorderYStart = topBorderY;
-    const rightBorderYEnd = bottomY;
-    const rightBorderLength = rightBorderYEnd - rightBorderYStart;
-    const numRightClusters = Math.floor(rightBorderLength / (MIN_TREE_SPACING * 2));
-    
-    if (LOGGER_DEV) debug(`[Grid17] Spawning OOB trees along RIGHT border (X≈${rightBorderX}, Y=${rightBorderYStart}-${rightBorderYEnd})`);
-    
-    for (let i = 0; i < numRightClusters; i++) {
-      const clusterCenterY = rightBorderYStart + (i + 0.5) * (rightBorderLength / numRightClusters);
-      const clusterSize = 2 + Math.floor(Math.random() * 3); // 2-4 trees
-      
-      for (let j = 0; j < clusterSize; j++) {
-        let x, y, tries = 0;
-        do {
-          // Scatter around the border with randomness
-          x = rightBorderX + (Math.random() - 0.5) * buffer * 1.5; // ±450px from border
-          y = clusterCenterY + (Math.random() - 0.5) * MIN_TREE_SPACING * 0.8;
-          tries++;
-        } while (tries < 20 && tooCloseToTree(x, y));
-        
-        if (tries < 20) {
-          spawnTreeAt(x, y, true, false); // isOOB=true, playerPlaced=false
-          treesSpawned.push({ x, y });
-        }
-      }
-    }
-    
-    // Spawn trees along TOP BORDER (horizontal line at topBorderY)
-    // X range: from 0 to rightBorderX (don't overlap with right border)
-    const topBorderXStart = 0;
-    const topBorderXEnd = rightBorderX - buffer; // Leave gap at corner
-    const topBorderLength = topBorderXEnd - topBorderXStart;
-    const numTopClusters = Math.floor(topBorderLength / (MIN_TREE_SPACING * 2));
-    
-    if (LOGGER_DEV) debug(`[Grid17] Spawning OOB trees along TOP border (Y≈${topBorderY}, X=${topBorderXStart}-${topBorderXEnd})`);
-    
-    for (let i = 0; i < numTopClusters; i++) {
-      const clusterCenterX = topBorderXStart + (i + 0.5) * (topBorderLength / numTopClusters);
-      const clusterSize = 2 + Math.floor(Math.random() * 3); // 2-4 trees
-      
-      for (let j = 0; j < clusterSize; j++) {
-        let x, y, tries = 0;
-        do {
-          // Scatter around the border with randomness
-          x = clusterCenterX + (Math.random() - 0.5) * MIN_TREE_SPACING * 0.8;
-          y = topBorderY + (Math.random() - 0.5) * buffer * 1.5; // ±450px from border
-          tries++;
-        } while (tries < 20 && tooCloseToTree(x, y));
-        
-        if (tries < 20) {
-          spawnTreeAt(x, y, true, false); // isOOB=true, playerPlaced=false
-          treesSpawned.push({ x, y });
-        }
-      }
-    }
-    
-    if (LOGGER_DEV) debug(`[Grid17] Spawned ${treesSpawned.length} OOB border trees`);
-  }
-  
-  // Grid 17 Exclusion Zone Zombie Spawner
-  // Constants
-  const GRID17_ZOMBIE_COUNT = 5;
-  const GRID17_ZOMBIE_TIER = 9; // T9 (max tier)
-  const GRID17_SPAWN_DISTANCE = tileSize * 25; // 25 tiles for first spawn
-  const GRID17_RESPAWN_DISTANCE = tileSize * 10; // 10 tiles for respawn (closer!)
-  const GRID17_RESPAWN_DELAY = 3000; // 3 second delay before respawn check
-  const GRID17_ZOMBIE_SPREAD = 400; // Spread distance around player position
-  const GRID17_BUFFER = tileSize * 15; // 15 tiles buffer zone
-  const GRID17_TOP_BORDER_Y = 28700; // Custom top border Y position
-  
-  // State
-  let grid17ZombieEids = new Set(); // Track spawned zombie entity IDs (using Set for O(1) operations)
-  let grid17LastSpawnTime = 0;
-  let grid17AllDefeated = false; // Cache defeated state to avoid polling
-  
-  function checkGrid17ExclusionZone() {
-    if (!gameStarted) return;
-    
-    // Grid 17 exclusion zone parameters (must match spawnNatureNodes)
-    const worldW = CONST.WORLD_COLS * tileSize;
-    const worldH = CONST.WORLD_ROWS * tileSize;
-    const GRID_BUFFER = tileSize * 15; // 15 tiles buffer
-    const minimapCols = 4;
-    const gridCellW = worldW / minimapCols;
-    const grid17Top = 28700;
-    const grid17Bottom = worldH;
-    const rightBorderX = gridCellW;
-    
-    // Check if player is in exclusion zone
-    const distToRightBorder = Math.abs(playerWorldX - rightBorderX);
-    const distToTopBorder = Math.abs(playerWorldY - grid17Top);
-    
-    const inRightBorderZone = distToRightBorder <= GRID_BUFFER && 
-                               playerWorldY >= grid17Top - GRID_BUFFER && 
-                               playerWorldY <= grid17Bottom;
-    
-    const inTopBorderZone = distToTopBorder <= GRID_BUFFER && 
-                            playerWorldX >= 0 && 
-                            playerWorldX <= gridCellW + GRID_BUFFER;
-    
-    // Check respawn conditions
-    const now = Date.now();
-    const canRespawn = now - grid17LastSpawnTime > GRID17_RESPAWN_DELAY;
-    
-    // Respawn logic (using cached defeated state instead of polling)
-    const shouldSpawn = (inRightBorderZone || inTopBorderZone) && 
-                        (grid17ZombieEids.size === 0 || (grid17AllDefeated && canRespawn));
-    
-    if (shouldSpawn) {
-      
-      // Determine spawn distance: 25 tiles for first spawn, 10 tiles for respawn
-      const isRespawn = grid17ZombieEids.size > 0;
-      const spawnDist = isRespawn ? GRID17_RESPAWN_DISTANCE : GRID17_SPAWN_DISTANCE;
-      
-      // Spawn zombies in front of the border the player crossed (on player's side)
-      let spawnPositions = [];
-      
-      if (inRightBorderZone) {
-        // Player crossed RIGHT border from the LEFT, spawn zombies to the LEFT of border
-        if (LOGGER_DEV) debug(`[Grid17] Player ${isRespawn ? 'still in' : 'entered'} RIGHT border zone at (${Math.round(playerWorldX)}, ${Math.round(playerWorldY)})`);
-        const spawnX = rightBorderX - spawnDist; // 25 tiles (first) or 10 tiles (respawn)
-        const spawnYMin = Math.max(grid17Top, playerWorldY - GRID17_ZOMBIE_SPREAD);
-        const spawnYMax = Math.min(grid17Bottom, playerWorldY + GRID17_ZOMBIE_SPREAD);
-        
-        for (let i = 0; i < GRID17_ZOMBIE_COUNT; i++) {
-          const spawnY = spawnYMin + (i / (GRID17_ZOMBIE_COUNT - 1)) * (spawnYMax - spawnYMin);
-          spawnPositions.push({ x: spawnX, y: spawnY });
-        }
-      } else if (inTopBorderZone) {
-        // Player crossed TOP border from ABOVE, spawn zombies ABOVE the border
-        if (LOGGER_DEV) debug(`[Grid17] Player ${isRespawn ? 'still in' : 'entered'} TOP border zone at (${Math.round(playerWorldX)}, ${Math.round(playerWorldY)})`);
-        const spawnY = grid17Top - spawnDist; // 25 tiles (first) or 10 tiles (respawn)
-        const spawnXMin = Math.max(0, playerWorldX - GRID17_ZOMBIE_SPREAD);
-        const spawnXMax = Math.min(gridCellW, playerWorldX + GRID17_ZOMBIE_SPREAD);
-        
-        for (let i = 0; i < GRID17_ZOMBIE_COUNT; i++) {
-          const spawnX = spawnXMin + (i / (GRID17_ZOMBIE_COUNT - 1)) * (spawnXMax - spawnXMin);
-          spawnPositions.push({ x: spawnX, y: spawnY });
-        }
-      }
-      
-      // Spawn T9 green player-targeting zombies
-      if (LOGGER_DEV) debug(`[Grid17] ${isRespawn ? 'Respawning' : 'Spawning'} ${GRID17_ZOMBIE_COUNT} T9 zombies (${isRespawn ? '10' : '25'} tiles away)`);
-      
-      grid17ZombieEids.clear(); // Clear old EIDs
-      grid17AllDefeated = false; // Reset defeated flag
-      
-      for (const pos of spawnPositions) {
-        const eid = ZombieSystem.spawnZombie(pos.x, pos.y, 'player', 'green', GRID17_ZOMBIE_TIER);
-        grid17ZombieEids.add(eid);
-        if (LOGGER_DEV) debug(`[Grid17] ${isRespawn ? 'Respawned' : 'Spawned'} T9 zombie eid=${eid} at (${Math.round(pos.x)}, ${Math.round(pos.y)})`);
-      }
-      
-      grid17LastSpawnTime = now;
-    }
-    
-    // If player left the zone and all zombies are dead, reset for next entry
-    if (!inRightBorderZone && !inTopBorderZone && grid17AllDefeated) {
-      grid17ZombieEids.clear();
-      grid17AllDefeated = false;
-    }
-  }
-  
-  // Listen to zombie death events to track Grid 17 squad
-  eventBus.on(GameEvents.ZOMBIE_DEATH, (data) => {
-    if (data && data.eid && grid17ZombieEids.has(data.eid)) {
-      grid17ZombieEids.delete(data.eid);
-      if (grid17ZombieEids.size === 0) {
-        grid17AllDefeated = true;
-        if (LOGGER_DEV) debug('[Grid17] All zombies defeated!');
-      }
-    }
-  });
+  // Initialize Grid 17 Border Defense (modularized) - forward declaration
+  let Grid17Defense = null;
 
   // --- Save/Load State Management ---
   function snapshotGameState() {
@@ -989,7 +645,16 @@ window.addEventListener('DOMContentLoaded', () => {
       layoutNatureNodes();
     } else {
       // No nature in save: regenerate default
-      spawnNatureNodes();
+      NatureSpawning.spawnNatureNodes();
+      // Populate Grid 17 borders with OOB trees
+      const worldW = CONST.WORLD_COLS * tileSize;
+      const worldH = CONST.WORLD_ROWS * tileSize;
+      const minimapCols = 4;
+      const gridCellW = worldW / minimapCols;
+      const grid17Top = 28700;
+      const grid17Bottom = worldH;
+      const GRID_BUFFER = tileSize * 15;
+      NatureSpawning.spawnGrid17BorderTrees(GRID_BUFFER, gridCellW, grid17Top, grid17Bottom, worldW, worldH, spawnTreeAt);
     }
     
     // Restore player/camera
@@ -1110,10 +775,14 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function upsertCollider(eid, override = null) {
-    if (!collisionHash || eid == null) return;
+    if (!collisionHash || eid == null) {
+      return;
+    }
     const ex = override?.x ?? PositionX.get(eid);
     const ey = override?.y ?? PositionY.get(eid);
-    if (typeof ex !== 'number' || typeof ey !== 'number') return;
+    if (typeof ex !== 'number' || typeof ey !== 'number') {
+      return;
+    }
     const radius = override?.r ?? (ColliderCoreR.get(eid) || 0);
     const kind = override?.kind ?? (TypeKind.get(eid) || '');
     collisionHash.update({ eid, x: ex, y: ey, r: radius, kind });
@@ -1390,6 +1059,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const ZombieSystem = initZombieSystem({
     entitiesEl,
     tileSize,
+    worldSize: { w: CONST.WORLD_COLS * tileSize, h: CONST.WORLD_ROWS * tileSize },
     upsertCollider: (eid, data) => upsertCollider(eid, data),
     removeCollider: (eid) => removeCollider(eid),
     queryNearby: (x, y, radius) => queryColliders(x, y, radius),
@@ -1406,6 +1076,18 @@ window.addEventListener('DOMContentLoaded', () => {
     },
   });
   debug('[Zombs] Zombie system initialized');
+
+  // Initialize Grid 17 Border Defense System (modularized)
+  Grid17Defense = createGrid17BorderDefense({
+    tileSize,
+    getPlayerWorldX: () => playerWorldX,
+    getPlayerWorldY: () => playerWorldY,
+    getGameStarted: () => gameStarted,
+    ZombieSystem,
+    eventBus,
+    LOGGER_DEV
+  });
+  debug('[Grid17] Border defense system initialized');
 
   // Initialize Day/Night System (V2) with Event Bus
   const DayNightSystem = initDayNightSystem({
@@ -1427,25 +1109,49 @@ window.addEventListener('DOMContentLoaded', () => {
 
   // Initialize Wave System (V2)
   const WaveSystem = initWaveSystem({
-    spawnZombie: (config) => {
-      if (ZombieSystem && ZombieSystem.spawnZombie) {
-        // spawnZombie(x, y, zombieClass, color, tier) - MUST return entity ID
-        debug(`[App] Wave spawn wrapper called:`, config);
-        const eid = guardCall(ZombieSystem, 'spawnZombie', config.x, config.y, config.class, config.color, config.tier);
-        debug(`[App] Wave spawn returned eid:`, eid);
+    spawnZombie: (x, y, zombieClass, color, tier, source, metadata) => {
+      if (!ZombieSystem || !ZombieSystem.spawnZombie) {
+        warn('[App] ZombieSystem not available for wave spawn');
+        return null;
+      }
+      
+      // Validate required parameters
+      if (typeof x !== 'number' || typeof y !== 'number') {
+        warn(`[App] Invalid spawn position: x=${x}, y=${y}`);
+        return null;
+      }
+      
+      // Call zombie spawn with proper parameters
+      let eid;
+      try {
+        eid = ZombieSystem.spawnZombie(
+          x, 
+          y, 
+          zombieClass || 'stash', 
+          color || 'green', 
+          tier || 1, 
+          source || 'wave', 
+          metadata || {}
+        );
+        
         if (eid) {
-          eventBus.emit(GameEvents.ZOMBIE_SPAWN, { eid, class: config.class, tier: config.tier, x: config.x, y: config.y });
+          debug(`[App] ✅ Spawned wave zombie eid=${eid} at (${Math.floor(x)}, ${Math.floor(y)})`);
+          eventBus.emit(GameEvents.ZOMBIE_SPAWN, { eid, class: zombieClass, tier, x, y });
           
           // Notify Overlord of spawn
           const overlord = ZombieSystem?.getOverlord();
-          if (overlord && config.waveNumber) {
-            guardCall(overlord, 'onZombieSpawned', eid, config.waveNumber);
+          if (overlord && metadata?.waveNumber) {
+            guardCall(overlord, 'onZombieSpawned', eid, metadata.waveNumber);
           }
+        } else {
+          warn(`[App] Wave spawn returned null eid`);
         }
-        return eid; // Return entity ID for tracking
+      } catch (error) {
+        warn(`[App] Exception during spawn:`, error);
+        return null;
       }
-      console.warn('[App] ZombieSystem not available for wave spawn');
-      return null;
+      
+      return eid;
     },
     worldSize: { 
       w: CONST.WORLD_COLS * tileSize, 
@@ -1453,9 +1159,16 @@ window.addEventListener('DOMContentLoaded', () => {
     },
     getGoldStashPosition: () => {
       const stashBuilding = buildings.find(b => b.type === 'stash');
-      return stashBuilding ? { x: stashBuilding.x, y: stashBuilding.y } : null;
+      if (stashBuilding) {
+        console.log(`[App] Stash position: (${stashBuilding.x}, ${stashBuilding.y})`);
+        return { x: stashBuilding.x, y: stashBuilding.y };
+      }
+      return null;
     },
-    getTileSize: () => tileSize,
+    getTileSize: () => {
+      console.log(`[App] getTileSize called, returning: ${tileSize}`);
+      return tileSize;
+    },
     getOverlord: () => ZombieSystem?.getOverlord(),
     onWaveStart: (waveNumber, totalZombies) => {
       if (LOGGER_DEV) console.log(`[Wave] ⚔️ Wave ${waveNumber} started with ${totalZombies} zombies!`);
@@ -1937,6 +1650,7 @@ window.addEventListener('DOMContentLoaded', () => {
     getWaveState: () => {
       return WaveSystem && WaveSystem.getState ? WaveSystem.getState() : null;
     },
+    getWaveAutoAdvance: () => waveAutoAdvance,
     getDayNumber: () => {
       return DayNightSystem && DayNightSystem.getDayNumber ? DayNightSystem.getDayNumber() : 1;
     },
@@ -1970,337 +1684,16 @@ window.addEventListener('DOMContentLoaded', () => {
     bomb: 0
   };
   
-  // Weapon costs per tier (from WEAPON_STATS.txt)
-  const weaponCosts = {
-    pickaxe: [
-      { gold: 0 },                              // Tier 1 (free/starter)
-      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
-      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
-      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
-      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
-      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
-      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
-      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
-    ],
-    spear: [
-      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
-      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
-      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
-      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
-      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
-      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
-      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
-      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
-    ],
-    bow: [
-      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
-      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
-      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
-      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
-      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
-      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
-      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
-      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
-    ],
-    bomb: [
-      { gold: 1000, wood: 30, stone: 30 },      // Tier 1 (half of T2)
-      { gold: 2000, wood: 60, stone: 60 },      // Tier 2
-      { gold: 6000, wood: 180, stone: 180 },    // Tier 3 (3x T2)
-      { gold: 12000, wood: 360, stone: 360 },   // Tier 4 (2x T3)
-      { gold: 16000, wood: 480, stone: 480 },   // Tier 5 (1.33x T4)
-      { gold: 48000, wood: 1440, stone: 1440 }, // Tier 6 (3x T5)
-      { gold: 180000, wood: 5400, stone: 5400 },// Tier 7 (3.75x T6)
-      { gold: 400000, wood: 12000, stone: 12000 }// Tier 8 (2.22x T7)
-    ]
-  };
-  
-  // Crafting Menu
-  let craftingMenuEl = document.getElementById('crafting-menu');
-  if (!craftingMenuEl) {
-    craftingMenuEl = document.createElement('div');
-    craftingMenuEl.id = 'crafting-menu';
-    craftingMenuEl.style.display = 'none';
-    craftingMenuEl.style.position = 'fixed';
-    craftingMenuEl.style.left = '50%';
-    craftingMenuEl.style.top = '50%';
-    craftingMenuEl.style.transform = 'translate(-50%, -50%)';
-    craftingMenuEl.style.width = '500px';
-    craftingMenuEl.style.height = '700px';
-    craftingMenuEl.style.backgroundColor = 'rgba(0, 0, 0, 0.85)';
-    craftingMenuEl.style.borderRadius = '8px';
-    craftingMenuEl.style.border = '2px solid rgba(255, 255, 255, 0.2)';
-    craftingMenuEl.style.boxShadow = '0 8px 32px rgba(0, 0, 0, 0.5)';
-    craftingMenuEl.style.zIndex = '1000';
-    craftingMenuEl.style.padding = '20px';
-    craftingMenuEl.style.color = '#fff';
-    craftingMenuEl.style.fontFamily = 'sans-serif';
-    craftingMenuEl.style.overflow = 'auto';
-    document.body.appendChild(craftingMenuEl);
-  }
-  
-  // Weapon stats data (from WEAPON_STATS.txt)
-  const weaponStats = {
-    pickaxe: {
-      attackSpeed: [300, 300, 285, 250, 200, 200, 200, 165],
-      damage: [20, 20, 20, 20, 20, 20, 20, 20],
-      harvestCount: [1, 2, 4, 6, 9, 10, 16, 24]
-    },
-    spear: {
-      attackSpeed: [250, 250, 250, 250, 250, 250, 250, 250],
-      damage: [30, 80, 120, 300, 2000, 8000, 10000, 20000]
-    },
-    bow: {
-      attackSpeed: [500, 500, 500, 500, 500, 500, 500, 500],
-      damage: [20, 40, 100, 300, 2400, 10000, 14000, 20000],
-      chargeTime: 150
-    },
-    bomb: {
-      attackSpeed: [500, 500, 500, 500, 500, 500, 500, 500],
-      damage: [10, 30, 80, 150, 1200, 6000, 9000, 12000],
-      aoeRadius: 50
-    }
-  };
-  
-  function renderCraftingMenu() {
-    const weapons = [
-      { id: 'pickaxe', name: 'Pickaxe', desc: 'Harvests stone and wood' },
-      { id: 'spear', name: 'Spear', desc: 'Fast melee weapon' },
-      { id: 'bow', name: 'Bow', desc: 'Ranged weapon' },
-      { id: 'bomb', name: 'Bomb', desc: 'AOE ranged weapon' }
-    ];
-    
-    let html = '<h2 style="margin: 0 0 20px 0; text-align: center; font-size: 24px;">Crafting Menu</h2>';
-    html += '<div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 60px;">';
-    
-    weapons.forEach(weapon => {
-      const currentTier = playerWeapons[weapon.id];
-      const nextTier = currentTier + 1;
-      const maxTier = 8;
-      const stashTier = BuildingUpgradeSys && BuildingUpgradeSys.getStashTier ? BuildingUpgradeSys.getStashTier() : 1;
-      
-      const isMaxed = currentTier >= maxTier;
-      const isStashGated = nextTier > stashTier;
-      const canBuy = (currentTier === 0 || currentTier < maxTier) && !isStashGated;
-      
-      const tierToBuy = currentTier === 0 ? 1 : nextTier;
-      const cost = canBuy ? weaponCosts[weapon.id][tierToBuy - 1] : null;
-      const canAfford = cost && 
-        resources.gold >= cost.gold &&
-        resources.wood >= (cost.wood || 0) &&
-        resources.stone >= (cost.stone || 0);
-      
-      // Show the icon for the tier that will be purchased/upgraded to
-      const iconTier = isMaxed ? currentTier : tierToBuy;
-      const iconPath = `assets/ui/inventory/inventory-${weapon.id}-t${iconTier}.svg`;
-      
-      // Get stats for the displayed tier
-      const stats = weaponStats[weapon.id];
-      const tierIndex = iconTier - 1;
-      const attackSpeed = stats.attackSpeed[tierIndex];
-      const damage = stats.damage[tierIndex];
-      const attacksPerSec = (1000 / attackSpeed).toFixed(1);
-      
-      // Build stats text
-      let statsText = `<div style="font-size: 11px; color: #bbb; margin-top: 4px; line-height: 1.4;">`;
-      statsText += `Damage: ${damage} | Speed: ${attacksPerSec}/s`;
-      if (weapon.id === 'pickaxe') {
-        statsText += ` | Harvest: ${stats.harvestCount[tierIndex]}`;
-      } else if (weapon.id === 'bow') {
-        statsText += ` | Charge: ${stats.chargeTime}ms`;
-      } else if (weapon.id === 'bomb') {
-        statsText += ` | AOE: ${stats.aoeRadius}px`;
-      }
-      statsText += `</div>`;
-      
-      html += `
-        <div style="
-          display: flex;
-          align-items: center;
-          background: rgba(255, 255, 255, 0.05);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 6px;
-          padding: 12px;
-          gap: 12px;
-        ">
-          <img src="${iconPath}" style="width: 48px; height: 48px; flex-shrink: 0;" />
-          <div style="flex: 1;">
-            <div style="font-weight: bold; font-size: 16px;">${weapon.name} <span style="color: #FFD700; font-size: 14px;">Tier ${iconTier}</span></div>
-            <div style="font-size: 12px; color: #aaa;">${weapon.desc}</div>
-            <div style="font-size: 13px; margin-top: 2px;">
-              ${currentTier > 0 ? `Current: Tier ${currentTier}` : 'Not owned'}
-            </div>
-            ${statsText}
-          </div>
-          <button 
-            class="craft-btn" 
-            data-weapon="${weapon.id}"
-            style="
-              padding: 10px 20px;
-              background: ${isMaxed ? '#666' : (isStashGated ? '#666' : (canAfford ? '#4CAF50' : '#888'))};
-              border: none;
-              border-radius: 4px;
-              color: white;
-              font-size: 14px;
-              font-weight: bold;
-              cursor: ${isMaxed || isStashGated || !canAfford ? 'not-allowed' : 'pointer'};
-              min-width: 100px;
-            "
-            ${isMaxed || isStashGated || !canAfford ? 'disabled' : ''}
-          >
-            ${isMaxed ? 'MAX TIER' : (isStashGated ? `Need Stash<br>Tier ${nextTier}` : (currentTier === 0 ? `Buy T1<br>${cost.gold} Gold${cost.wood ? `<br>${cost.wood} Wood, ${cost.stone} Stone` : ''}` : `Upgrade T${nextTier}<br>${cost.gold} Gold${cost.wood ? `<br>${cost.wood} Wood, ${cost.stone} Stone` : ''}`))}
-          </button>
-        </div>
-      `;
-    });
-    
-    html += '</div>';
-    html += `
-      <button id="close-crafting-menu" style="
-        position: absolute;
-        bottom: 20px;
-        left: 50%;
-        transform: translateX(-50%);
-        padding: 12px 32px;
-        background: #E57373;
-        border: none;
-        border-radius: 6px;
-        color: white;
-        font-size: 16px;
-        font-weight: bold;
-        cursor: pointer;
-      ">Close</button>
-    `;
-    
-    craftingMenuEl.innerHTML = html;
-    
-    // Attach event listeners
-    const closeBtn = document.getElementById('close-crafting-menu');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => {
-        craftingMenuEl.style.display = 'none';
-      });
-    }
-    
-    // Craft button handlers
-    const craftBtns = craftingMenuEl.querySelectorAll('.craft-btn');
-    craftBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        const weaponId = btn.getAttribute('data-weapon');
-        craftWeapon(weaponId);
-      });
-    });
-  }
-  
-  function craftWeapon(weaponId) {
-    const currentTier = playerWeapons[weaponId];
-    const tierToBuy = currentTier === 0 ? 1 : currentTier + 1;
-    
-    if (tierToBuy > 8) {
-      console.log('[Crafting] Already at max tier');
-      return;
-    }
-    
-    const cost = weaponCosts[weaponId][tierToBuy - 1];
-    
-    // Check if player can afford all costs
-    if (resources.gold < cost.gold) {
-      console.log('[Crafting] Not enough gold');
-      return;
-    }
-    if (cost.wood && resources.wood < cost.wood) {
-      console.log('[Crafting] Not enough wood');
-      return;
-    }
-    if (cost.stone && resources.stone < cost.stone) {
-      console.log('[Crafting] Not enough stone');
-      return;
-    }
-    
-    // Deduct costs
-    resources.gold -= cost.gold;
-    eventBus.emit(GameEvents.RESOURCE_SPEND, {
-      resource: 'gold',
-      amount: cost.gold,
-      total: resources.gold,
-      reason: `craft_${weaponId}_t${tierToBuy}`
-    });
-    
-    if (cost.wood) {
-      resources.wood -= cost.wood;
-      eventBus.emit(GameEvents.RESOURCE_SPEND, {
-        resource: 'wood',
-        amount: cost.wood,
-        total: resources.wood,
-        reason: `craft_${weaponId}_t${tierToBuy}`
-      });
-    }
-    
-    if (cost.stone) {
-      resources.stone -= cost.stone;
-      eventBus.emit(GameEvents.RESOURCE_SPEND, {
-        resource: 'stone',
-        amount: cost.stone,
-        total: resources.stone,
-        reason: `craft_${weaponId}_t${tierToBuy}`
-      });
-    }
-    
-    // Upgrade weapon
-    playerWeapons[weaponId] = tierToBuy;
-    console.log(`[Crafting] Crafted ${weaponId} tier ${tierToBuy}`);
-    
-    // Replace old tier in inventory or add new weapon
-    const newItemId = `${weaponId}_t${tierToBuy}`;
-    if (HandInv && HandInv.getSlots) {
-      const slots = HandInv.getSlots();
-      
-      // Find if we already have a lower tier of this weapon
-      let foundOldTier = false;
-      let replacedSlotIndex = -1;
-      for (let i = 0; i < slots.length; i++) {
-        const slotItem = slots[i];
-        if (slotItem && slotItem.startsWith(`${weaponId}_t`)) {
-          // Found an old tier of this weapon, replace it
-          HandInv.setItem(i, newItemId);
-          foundOldTier = true;
-          replacedSlotIndex = i;
-          console.log(`[Crafting] Replaced ${slotItem} with ${newItemId} in slot ${i}`);
-          break;
-        }
-      }
-      
-      // If no old tier found, add as new item
-      if (!foundOldTier && HandInv.addItem) {
-        const added = HandInv.addItem(newItemId);
-        if (added) {
-          console.log(`[Crafting] Added ${newItemId} to inventory`);
-        } else {
-          console.warn(`[Crafting] Failed to add ${newItemId} to inventory (full or invalid)`);
-        }
-      }
-      
-      // If we replaced a weapon in the currently selected slot, update hands immediately
-      if (foundOldTier && replacedSlotIndex !== -1 && HandInv.getSelectedIndex) {
-        const currentSelectedIndex = HandInv.getSelectedIndex();
-        if (replacedSlotIndex === currentSelectedIndex) {
-          console.log(`[Crafting] Upgraded currently held weapon (slot ${currentSelectedIndex}), refreshing hands`);
-          // Re-select the same slot to trigger hands update
-          guardCall(HandInv, 'selectSlot', currentSelectedIndex);
-        }
-      }
-    }
-    
-    // Refresh menu
-    renderCraftingMenu();
-  }
-  
-  function openCraftingMenu(craftingTableEid) {
-    if (craftingMenuEl) {
-      renderCraftingMenu();
-      craftingMenuEl.style.display = 'block';
-      console.log('[Crafting] Opened crafting menu for table', craftingTableEid);
-    }
-  }
+  // Initialize crafting system (modularized)
+  const CraftingSystem = createCraftingSystem({
+    resources,
+    playerWeapons,
+    HandInv,
+    BuildingUpgradeSys,
+    eventBus,
+    GameEvents
+  });
+  debug('[Crafting] Crafting system initialized');
 
   // Handle tooltip button actions
   function handleTooltipAction(action, kind, eid) {
@@ -2319,7 +1712,7 @@ window.addEventListener('DOMContentLoaded', () => {
       }
       
       // Show crafting menu
-      openCraftingMenu(eid);
+      CraftingSystem.openCraftingMenu(eid);
     } else if (action === 'sell') {
       try {
         // Find building and remove it
@@ -2446,6 +1839,13 @@ window.addEventListener('DOMContentLoaded', () => {
         buildings.splice(idx, 1);
         invalidateStashCache(); // Invalidate cache when building is removed
         
+        // Decrement building limit counter
+        if (BuildingLimits && BuildingLimits.decrementCount) {
+          BuildingLimits.decrementCount(building.type);
+          updateBuildCounter(building.type);
+          console.log(`[Sell] Decremented ${building.type} count`);
+        }
+        
         // Rebuild collision hash
         try {
           if (typeof rebuildCollisionHash === 'function') {
@@ -2476,6 +1876,27 @@ window.addEventListener('DOMContentLoaded', () => {
         const success = WaveSystem.advanceWave();
         if (success) {
           debug('[Wave] Wave advanced via tooltip button');
+        }
+      }
+    } else if (action === 'toggleAutoAdvance') {
+      // Toggle auto-advance setting
+      waveAutoAdvance = !waveAutoAdvance;
+      
+      // Save to localStorage
+      try {
+        localStorage.setItem('waveAutoAdvance', waveAutoAdvance ? 'true' : 'false');
+      } catch (e) {
+        warn('[Wave] Could not save autoAdvance to localStorage:', e);
+      }
+      
+      debug(`[Wave] Auto-advance ${waveAutoAdvance ? 'ENABLED' : 'DISABLED'}`);
+      
+      // If enabling auto-advance and wave is ready, automatically advance it
+      if (waveAutoAdvance && WaveSystem) {
+        const waveState = WaveSystem.getState();
+        if (waveState && waveState.canQueue) {
+          WaveSystem.advanceWave();
+          debug('[Wave] Auto-advanced immediately');
         }
       }
     }
@@ -2693,193 +2114,51 @@ window.addEventListener('DOMContentLoaded', () => {
     return BP_evaluateFootprintAt(ctx, kind, snapX, snapY, tilesW, tilesH, footW, footH);
   }
 
-  /**
-   * Place a building entity in the world
-   * @param {string} kind - Building type (wall, tower, stash, etc.)
-   * @param {number} x - Top-left X coordinate in pixels
-   * @param {number} y - Top-left Y coordinate in pixels
-   * @param {number} [yawDeg=0] - Rotation in degrees
-   */
+  // Initialize building placement system (modularized)
+  const BuildingPlacement = createBuildingPlacementSystem({
+    tileSize,
+    getGridSizeForType,
+    getBuildAssetsForKind,
+    entitiesEl,
+    ecsCreateEntity,
+    Has,
+    PositionX,
+    PositionY,
+    SpriteEl,
+    SpriteType,
+    TypeKind,
+    BuildingTier,
+    BuildingYaw,
+    ColliderCoreR,
+    upsertCollider,
+    buildings,
+    eventBus,
+    ResourceGeneration,
+    CanvasTooltipSystem,
+    TowerRangeIndicator,
+    ensureEntityGrid,
+    entityGrid,
+    BuildingHealthSys,
+    TowerTargeting,
+    TowerCombat,
+    invalidateECSCaches,
+    composeGoldmine,
+    composeMage,
+    composeBomb,
+    composeArrow,
+    composeCannon,
+    composeMelee,
+    setWallElAsset,
+    setEntityElAssetForKind,
+    LOGGER_DEV
+  });
+  debug('[Build] Building placement system initialized');
+  
+  // Wrapper function for backward compatibility
   function placeEntity(kind, x, y, yawDeg = 0) {
-    // Visual placeholder entity dom for now
-    const sz = getGridSizeForType(kind) || { width: 1, height: 1 };
-    const el = document.createElement('div');
-    el.className = `entity build ${kind}`;
-    el.style.position = 'absolute';
-    // Quantize to whole pixels to avoid subpixel seams/distortion
-    const qx = Math.round(x);
-    const qy = Math.round(y);
-    const qw = Math.round(sz.width * tileSize);
-    const qh = Math.round(sz.height * tileSize);
-    el.style.left = `${qx}px`;
-    el.style.top = `${qy}px`;
-    el.style.width = `${qw}px`;
-    el.style.height = `${qh}px`;
-    el.style.transformOrigin = '50% 50%';
-    if (yawDeg) el.style.transform = `rotate(${yawDeg}deg)`;
-    if (kind === 'stash') {
-      // Stash uses simple background image
-      const a = getBuildAssetsForKind(kind) || {};
-      const url = a.primary || a.fallback || '';
-      debug(`[Build] Stash asset URL: ${url}`);
-      if (url) {
-        el.style.backgroundImage = `url('${url}')`;
-        el.style.backgroundRepeat = 'no-repeat';
-        el.style.backgroundPosition = 'center center';
-        el.style.backgroundSize = 'cover';
-        debug(`[Build] Stash background set: ${el.style.backgroundImage}`);
-      }
-    } else if (kind === 'goldmine') {
-      guard(() => composeGoldmine(el), 'compose:goldmine');
-    } else if (kind === 'mage') {
-      guard(() => composeMage(el), 'compose:mage');
-    } else if (kind === 'bomb') {
-      guard(() => composeBomb(el), 'compose:bomb');
-    } else if (kind === 'arrow') {
-      guard(() => composeArrow(el), 'compose:arrow');
-    } else if (kind === 'cannon') {
-      guard(() => composeCannon(el), 'compose:cannon');
-    } else if (kind === 'melee') {
-      guard(() => composeMelee(el), 'compose:melee');
-    } else if (kind === 'wall') {
-      const a = getBuildAssetsForKind(kind) || {};
-      const url = a.primary || a.fallback || '';
-      if (url) guard(() => setWallElAsset(el, url), 'compose:wall');
-    } else {
-      const a = getBuildAssetsForKind(kind) || {};
-      const url = a.primary || a.fallback || '';
-      if (url) guard(() => setEntityElAssetForKind(el, kind, url), 'compose:generic');
-    }
-    // Use fragment for batch DOM operations
-    if (entitiesEl) {
-      const fragment = document.createDocumentFragment();
-      fragment.appendChild(el);
-      entitiesEl.appendChild(fragment);
-    }
-    // ECS registration
-    const cx = qx + qw/2;
-    const cy = qy + qh/2;
-    const eid = ecsCreateEntity();
-    
-    // Add Position component
-    Has.Position.add(eid);
-    PositionX.set(eid, cx);
-    PositionY.set(eid, cy);
-    
-    // Add Sprite component
-    Has.Sprite.add(eid);
-    SpriteEl.set(eid, el);
-    SpriteType.set(eid, kind);
-    
-    // Add Type component
-    Has.Type.add(eid);
-    TypeKind.set(eid, kind);
-    
-    // Add Building tag for resource generation and other systems
-    Has.Building.add(eid);
-    
-    // Add collision for all buildings (including doors)
-    // Doors have collision for zombies, but player collision code allows 100% penetration for doors
-    Has.Collider.add(eid);
-    // Use half the building's diagonal as collision radius for tight but fair collision
-    const collisionRadius = Math.sqrt(qw * qw + qh * qh) * 0.35; // 35% of diagonal for tighter fit
-    ColliderCoreR.set(eid, collisionRadius);
-    upsertCollider(eid, { eid, x: cx, y: cy, r: collisionRadius, kind });
-    debug(`[Build] Added collision to ${kind} (eid=${eid}, radius=${collisionRadius.toFixed(1)}${kind === 'door' ? ', passable by player only' : ''})`);
-
-    
-    const buildingRecord = { type: kind, x: cx, y: cy, eid, el, yaw: yawDeg };
-    buildings.push(buildingRecord);
-    eventBus.emit(GameEvents.BUILDING_PLACE, { eid, kind, x: cx, y: cy });
-    
-    // Notify resource generation system
-    if (ResourceGeneration && (kind === 'goldmine' || kind === 'harvester')) {
-      ResourceGeneration.onBuildingPlaced(eid);
-    }
-    
-    // Add click handler to show tooltip
-    el.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return; // Only left click
-      e.stopPropagation();
-      e.preventDefault();
-      
-      // Hide old DOM-based tower range indicator if it's visible
-      if (TowerRangeIndicator && TowerRangeIndicator.hideRange) {
-        TowerRangeIndicator.hideRange();
-      }
-      
-      // Always show the tooltip (even if one is already open)
-      CanvasTooltipSystem.show(cx, cy, kind, eid);
-      debug('[Tooltip] Showing tooltip for', kind, 'eid:', eid);
-    });
-    
-    // Register into occupancy grid so future placements can't overlap
-    ensureEntityGrid();
-    guardCall(entityGrid, 'updateEntityByXY', eid, cx, cy, sz);
-    
-    // Initialize building health
-    guardCall(BuildingHealthSys, 'initializeBuildingHealth', eid, kind);
-    
-    // Initialize building tier
-    BuildingTier.set(eid, 1);
-    
-    // Set data-tier attribute for CSS tier-specific animations
-    el.setAttribute('data-tier', '1');
-    
-    // Store building rotation (yaw) for directional attacks
-    BuildingYaw.set(eid, yawDeg || 0);
-    
-    // Register towers for targeting
-    if (['cannon', 'arrow', 'mage', 'bomb', 'melee'].includes(kind)) {
-      // For melee, specifically select .melee-head-wrap (NOT .melee-middle-wrap!)
-      let headEl = null;
-      if (kind === 'melee') {
-        headEl = el.querySelector('.head-wrap.melee-head-wrap');
-      } else {
-        headEl = el.querySelector('.head-wrap.arrow-head-wrap, .head-wrap.cannon-head-wrap, .head-wrap.mage-head-wrap, .head-wrap.bomb-head-wrap, .head-wrap, .sprite-head, .tower-head, .head');
-      }
-      if (LOGGER_DEV) console.log('[Tower] Attempt register', { eid, kind, headElClass: headEl && headEl.className });
-      if (headEl) {
-        guardCall(TowerTargeting, 'registerTower', eid, kind, headEl);
-        if (LOGGER_DEV) console.log('[Tower] Registered via app.js', { eid, kind });
-      } else {
-        console.warn('[Tower] No headEl found for', { eid, kind, el });
-      }
-      
-      // Store middle and head elements for melee towers
-      if (kind === 'melee') {
-        const middleEl = el.querySelector('.melee-middle-wrap');
-        const headEl = el.querySelector('.head-wrap.melee-head-wrap');
-        if (LOGGER_DEV) console.log('[Tower] Melee tower placement - searching for elements', { eid, el, middleEl, headEl, hasTowerCombat: !!TowerCombat });
-        
-        if (middleEl && TowerCombat && TowerCombat.MeleeTowerMiddleEl) {
-          TowerCombat.MeleeTowerMiddleEl.set(eid, middleEl);
-          if (LOGGER_DEV) console.log('[Tower] ✓ Stored middle element for melee tower', eid, middleEl);
-          // Log computed styles to verify positioning
-          const styles = window.getComputedStyle(middleEl);
-          if (LOGGER_DEV) console.log('[Tower] Middle element styles:', {
-            position: styles.position,
-            left: styles.left,
-            top: styles.top,
-            transform: styles.transform,
-            width: styles.width,
-            height: styles.height,
-          });
-        } else {
-          console.error('[Tower] ✗ Failed to store middle element', { eid, middleEl, TowerCombat: !!TowerCombat, hasMap: !!(TowerCombat && TowerCombat.MeleeTowerMiddleEl) });
-        }
-        
-        if (headEl && TowerCombat && TowerCombat.MeleeTowerHeadEl) {
-          TowerCombat.MeleeTowerHeadEl.set(eid, headEl);
-          if (LOGGER_DEV) console.log('[Tower] ✓ Stored head element for melee tower', eid, headEl);
-        } else {
-          console.error('[Tower] ✗ Failed to store head element', { eid, headEl, TowerCombat: !!TowerCombat, hasMap: !!(TowerCombat && TowerCombat.MeleeTowerHeadEl) });
-        }
-      }
-    }
-    
-    // Invalidate query caches after creating building entity
-    invalidateECSCaches();
+    BuildingPlacement.placeEntity(kind, x, y, yawDeg);
+    // Rebuild collision hash after placing building
+    rebuildCollisionHash();
   }
 
   // Build Controller
@@ -2890,6 +2169,7 @@ window.addEventListener('DOMContentLoaded', () => {
     buildings,
     getGridSizeForType,
     getBuildAssetsForKind,
+    getBuildingTierStats, // Add this for range indicator
     evaluateFootprintAt,
     adjustSnapToNeighbors: (kind, snapX, snapY, tilesW, tilesH) => {
       const ctx = { tileSize: placementGridSize, buildings, getGridSizeForType };
@@ -3151,7 +2431,16 @@ window.addEventListener('DOMContentLoaded', () => {
         // New game: center camera on spawn position
         Camera.centerCameraOnPlayer();
         // Spawn nature for fresh game
-        spawnNatureNodes();
+        NatureSpawning.spawnNatureNodes();
+        // Populate Grid 17 borders with OOB trees
+        const worldW = CONST.WORLD_COLS * tileSize;
+        const worldH = CONST.WORLD_ROWS * tileSize;
+        const minimapCols = 4;
+        const gridCellW = worldW / minimapCols;
+        const grid17Top = 28700;
+        const grid17Bottom = worldH;
+        const GRID_BUFFER = tileSize * 15;
+        NatureSpawning.spawnGrid17BorderTrees(GRID_BUFFER, gridCellW, grid17Top, grid17Bottom, worldW, worldH, spawnTreeAt);
       }
       
       WT.buildTiles();
@@ -3172,130 +2461,34 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // Initialize settings menu system (modularized)
+  const SettingsMenu = createSettingsMenu({
+    btnSettings,
+    getGameStarted: () => gameStarted,
+    setGameStarted: (val) => { gameStarted = val; },
+    getStashPlaced: () => stashPlaced,
+    setStashPlaced: (val) => { stashPlaced = val; },
+    getTimePaused: () => timePaused,
+    setTimePaused: (val) => { timePaused = val; },
+    getCurrentSaveName: () => currentSaveName,
+    SaveSys,
+    buildings,
+    natureNodes,
+    entitiesEl,
+    setWorldX: (val) => { worldX = val; },
+    setWorldY: (val) => { worldY = val; },
+    setPlayerWorldX: (val) => { playerWorldX = val; },
+    setPlayerWorldY: (val) => { playerWorldY = val; }
+  });
+  SettingsMenu.initializeHandlers();
+  debug('[Settings] Settings menu system initialized');
+
   // Wire settings button
   if (btnSettings && !btnSettings._wired) {
     btnSettings._wired = true;
     events.on(btnSettings, 'click', () => {
       if (!gameStarted) return;
-      toggleSettingsMenu();
-    });
-  }
-
-  // Settings Menu Functions
-  function toggleSettingsMenu() {
-    const settingsMenu = document.getElementById('settings-menu');
-    if (!settingsMenu) return;
-
-    const isVisible = settingsMenu.style.display === 'flex';
-    if (isVisible) {
-      closeSettingsMenu();
-    } else {
-      openSettingsMenu();
-    }
-  }
-
-  function openSettingsMenu() {
-    const settingsMenu = document.getElementById('settings-menu');
-    if (!settingsMenu) return;
-
-    settingsMenu.style.display = 'flex';
-    settingsMenu.classList.add('active');
-    timePaused = true; // Pause the game
-
-    debug('[Settings] Menu opened - game paused');
-
-    // Update button visibility
-    if (btnSettings) btnSettings.style.opacity = '0.5';
-  }
-
-  function closeSettingsMenu() {
-    const settingsMenu = document.getElementById('settings-menu');
-    if (!settingsMenu) return;
-
-    settingsMenu.style.display = 'none';
-    settingsMenu.classList.remove('active');
-    timePaused = false; // Resume the game
-
-    debug('[Settings] Menu closed - game resumed');
-
-    // Restore button opacity
-    if (btnSettings) btnSettings.style.opacity = '1';
-  }
-
-  // Settings menu button handlers
-  const btnSaveFromSettings = document.getElementById('btn-save-from-settings');
-  const btnExitToMenu = document.getElementById('btn-exit-to-menu');
-  const btnCloseSettings = document.getElementById('btn-close-settings');
-
-  if (btnSaveFromSettings) {
-    btnSaveFromSettings.addEventListener('click', () => {
-      if (!gameStarted || !currentSaveName) return;
-
-      guard(() => {
-        const success = SaveSys.saveGame(currentSaveName);
-        if (success) {
-          // Visual feedback
-          btnSaveFromSettings.style.background = 'rgba(0, 255, 0, 0.3)';
-          setTimeout(() => {
-            btnSaveFromSettings.style.background = '';
-          }, 500);
-
-          debug('[Settings] Game saved successfully');
-        }
-      }, 'settings:save');
-    });
-  }
-
-  if (btnExitToMenu) {
-    btnExitToMenu.addEventListener('click', () => {
-      if (confirm('Exit to main menu? Any unsaved progress will be lost.')) {
-        // Reset game state
-        gameStarted = false;
-        stashPlaced = false;
-        buildings.length = 0;
-        natureNodes.length = 0;
-        timePaused = false;
-
-        // Clear DOM
-        if (entitiesEl) {
-          const fragment = document.createDocumentFragment();
-          entitiesEl.appendChild(fragment);
-        }
-
-        // Show landing screen
-        const landingScreen = document.getElementById('landing-screen');
-        if (landingScreen) {
-          landingScreen.style.display = 'flex';
-          document.body.classList.add('landing-active');
-        }
-
-        // Reset camera and player position (10 tiles from bottom-left)
-        worldX = 0;
-        worldY = 0;
-        playerWorldX = 10 * CONST.TILE_SIZE;
-        playerWorldY = CONST.WORLD_ROWS * CONST.TILE_SIZE - 10 * CONST.TILE_SIZE;
-
-        // Close settings menu
-        closeSettingsMenu();
-
-        debug('[Settings] Exited to main menu');
-      }
-    });
-  }
-
-  if (btnCloseSettings) {
-    btnCloseSettings.addEventListener('click', () => {
-      closeSettingsMenu();
-    });
-  }
-
-  // Close settings menu when clicking outside
-  const settingsMenu = document.getElementById('settings-menu');
-  if (settingsMenu) {
-    settingsMenu.addEventListener('click', (e) => {
-      if (e.target === settingsMenu) {
-        closeSettingsMenu();
-      }
+      SettingsMenu.toggleSettingsMenu();
     });
   }
 
@@ -3520,197 +2713,99 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Initialize nature spawning system now that spawnTreeAt is defined
+  NatureSpawning = createNatureSpawningSystem({
+    tileSize,
+    natureNodes,
+    entitiesEl,
+    ecsCreateNatureNode,
+    layoutNatureNodes,
+    LOGGER_DEV
+  });
+  debug('[Nature] Nature spawning system initialized');
+
   /**
    * Rebuild spatial hash for collision detection
    */
   function rebuildCollisionHash() {
-    if (!collisionHash) return;
+    if (!collisionHash) {
+      console.warn('[Collision] collisionHash is null!');
+      return;
+    }
     collisionHash.clear();
 
     if (Has.Collider) {
+      let count = 0;
       for (const eid of Has.Collider) {
         upsertCollider(eid);
+        count++;
+      }
+      if (LOGGER_DEV) {
+        debug(`[Collision] Rebuilt hash with ${count} colliders`);
       }
     }
   }
 
-  /**
-   * Resolve soft collisions against ECS colliders
-   * Buildings: solid collision (0% penetration)
-   * Nature: soft collision (12% penetration allowed)
-   * OPTIMIZED: Uses spatial hash for nearby entity queries
-   * @param {number} px - Player X position
-   * @param {number} py - Player Y position
-   * @returns {{x: number, y: number}} Resolved position
-   */
-  function resolveSoftCollisions(px, py) {
-    if (!Has.Collider || Has.Collider.size === 0) return { x: px, y: py };
-    
-    perfSystem.start('collision');
-    const collisionStart = performance.now();
-    
-    let x = px, y = py;
-    const checkRadius = tileSize * 8; // Only check entities within 8 tiles
-    
-    for (let iter = 0; iter < 2; iter++) { // two passes to reduce tunneling
-      // Use spatial hash for O(1) proximity queries (no fallback - always efficient!)
-      const nearby = collisionHash ? collisionHash.query(x, y, checkRadius) : [];
-      
-      // Process only nearby entities (spatial hash optimization)
-      for (const entry of nearby) {
-        const eid = entry.eid;
-        const core = ColliderCoreR.get(eid);
-        const ex = PositionX.get(eid);
-        const ey = PositionY.get(eid);
-        const kind = TypeKind.get(eid);
-        
-        // Defensive checks: skip invalid entities
-        if (typeof core !== 'number' || typeof ex !== 'number' || typeof ey !== 'number') continue;
-        if (!kind) continue; // Skip entities without type (corrupted data)
-        
-        const isBuilding = kind !== 'tree' && kind !== 'stone';
-        const isZombie = kind === 'zombie';
-        const isInvisibleBarrier = kind === 'invisible-barrier';
-        // Doors and slow traps are passable for players (zombies collide with doors, slow traps slow zombies)
-        const isDoor = kind === 'door';
-        const isSlowTrap = kind === 'slowtrap';
-        
-        // Check if this is an OOB border tree (100% collision, no penetration)
-        const el = SpriteEl.get(eid);
-        const isOOBTree = kind === 'tree' && el?.dataset?.isOOB === 'true';
-        
-        // Buildings & zombies & invisible barriers: solid collision (0% penetration). 
-        // OOB border trees: solid collision (0% penetration).
-        // Regular nature: soft collision (12% penetration). 
-        // Doors & slow traps: 100% passable for players
-        const allowPen = (isDoor || isSlowTrap) ? 1 : ((isBuilding || isOOBTree || isInvisibleBarrier) ? 0 : CONST.ALLOW_PEN_FRAC);
-        
-        const dx = x - ex;
-        const dy = y - ey;
-        const dist = Math.hypot(dx, dy) || 0.0001;
-        const required = Math.max(1, (core + CONST.PLAYER_CORE_R) * (1 - allowPen));
-        if (dist < required) {
-          const push = (required - dist);
-          const ux = dx / dist, uy = dy / dist;
-          x += ux * push;
-          y += uy * push;
-          
-          // Debug: log zombie collisions
-          if (LOGGER_DEV && isZombie && push > 0.1) {
-            debug(`[Collision] Zombie collision: dist=${dist.toFixed(1)}, required=${required.toFixed(1)}, push=${push.toFixed(1)}, core=${core}`);
-          }
-        }
-      }
-    }
-    
-    perfSystem.record('collisionTime', performance.now() - collisionStart);
-    perfSystem.end('collision');
-    return { x, y };
-  }
-
-  function stepMovement(now, dt) {
-    if (!dt || dt === 0) return;
-    
-    // Don't allow movement when dead
-    if (DeathRespawnSystem && DeathRespawnSystem.isDead && DeathRespawnSystem.isDead()) {
-      return;
-    }
-    
-    let vx = 0, vy = 0;
-    const anyInput = (inputDir.x !== 0 || inputDir.y !== 0);
-    if (anyInput) {
-      // Normalize diagonal movement to prevent faster diagonal speed
-      let dirX = inputDir.x;
-      let dirY = inputDir.y;
-      const magnitude = Math.sqrt(dirX * dirX + dirY * dirY);
-      if (magnitude > 0) {
-        dirX /= magnitude;
-        dirY /= magnitude;
-      }
-      vx = dirX * baseSpeedPps;
-      vy = dirY * baseSpeedPps;
-      lastMoveDir.x = dirX; lastMoveDir.y = dirY;
-      glideActive = false;
-    } else if (glideActive) {
-      const t = Math.max(0, glideEndTime - now) / CONST.GLIDE_DURATION_MS; // 1..0
-      if (t <= 0) {
-        glideActive = false;
-      } else {
-        const factor = 1 - (1 - t) * (1 - t); // easeOutQuad
-        const speed = glideStartSpeedPps * factor;
-        vx = lastMoveDir.x * speed;
-        vy = lastMoveDir.y * speed;
-      }
-    }
-    const dx = vx * dt;
-    const dy = vy * dt;
-    // Always update camera position, even if player is at boundary
-    // Allow player to move slightly beyond world edge so camera can show OOB
-    const worldW = CONST.WORLD_COLS * tileSize;
-    const worldH = CONST.WORLD_ROWS * tileSize;
-    const viewW = gameMap.clientWidth;
-    const viewH = gameMap.clientHeight;
-    const overscroll = Math.min(viewW, viewH) * 0.5; // 50% of smaller viewport dimension - enough to see OOB
-    // Desired position before collision
-    const desiredX = playerWorldX + dx;
-    const desiredY = playerWorldY + dy;
-    // Clamp to world bounds with overscroll
-    const clampedX = Math.max(-overscroll, Math.min(worldW + overscroll, desiredX));
-    const clampedY = Math.max(-overscroll, Math.min(worldH + overscroll, desiredY));
-    // Resolve collisions with trees/stones and invisible barriers
-    const resolved = resolveSoftCollisions(clampedX, clampedY);
-    
-    playerWorldX = resolved.x;
-    playerWorldY = resolved.y;
-    // Camera follows player, can show beyond world to reveal OOB
-    worldX = playerWorldX - viewW / 2;
-    worldY = playerWorldY - viewH / 2;
-    Camera.clampCamera();
-    Camera.updateEntitiesTransform();
-    
-    // Update tower range indicator position if visible
-    if (TowerRangeIndicator) {
-      guardCall(TowerRangeIndicator, 'updatePosition');
-    }
-  }
-
-  // Culling: track which entities are visible
-  let visibleNatureNodes = new Set();
-  let lastCullTime = 0;
-  const CULL_INTERVAL_MS = 100; // Cull every 100ms instead of every frame
+  // Initialize player movement system (modularized)
+  const PlayerMovement = createPlayerMovementSystem({
+    tileSize,
+    gameMap,
+    getPlayerWorldX: () => playerWorldX,
+    getPlayerWorldY: () => playerWorldY,
+    setPlayerWorldX: (val) => { playerWorldX = val; },
+    setPlayerWorldY: (val) => { playerWorldY = val; },
+    getWorldX: () => worldX,
+    getWorldY: () => worldY,
+    setWorldX: (val) => { worldX = val; },
+    setWorldY: (val) => { worldY = val; },
+    inputDir,
+    getBaseSpeedPps: () => baseSpeedPps, // Pass as getter to get live value
+    lastMoveDir,
+    getGlideActive: () => glideActive,
+    setGlideActive: (val) => { glideActive = val; },
+    getGlideEndTime: () => glideEndTime,
+    getGlideStartSpeedPps: () => glideStartSpeedPps,
+    DeathRespawnSystem,
+    getCollisionHash: () => collisionHash, // Pass as getter to get live reference
+    Has,
+    ColliderCoreR,
+    PositionX,
+    PositionY,
+    TypeKind,
+    SpriteEl,
+    Camera,
+    TowerRangeIndicator,
+    perfSystem,
+    LOGGER_DEV
+  });
+  debug('[Movement] Player movement system initialized');
   
-  function cullEntities(now) {
-    if (now - lastCullTime < CULL_INTERVAL_MS) return;
-    lastCullTime = now;
-    
-    perfSystem.start('culling');
-    const cullStart = performance.now();
-    
-    const viewW = gameMap.clientWidth;
-    const viewH = gameMap.clientHeight;
-    const margin = tileSize * 3; // 3-tile margin for smooth transitions
-    
-    visibleNatureNodes.clear();
-    
-    for (const n of natureNodes) {
-      const size = n.size || tileSize * 2;
-      const visible = isInViewport(n.x, n.y, size, worldX, worldY, viewW, viewH, margin);
-      
-      if (visible) {
-        visibleNatureNodes.add(n);
-        if (n.el.style.display !== 'block') {
-          n.el.style.display = 'block';
-        }
-      } else {
-        if (n.el.style.display !== 'none') {
-          n.el.style.display = 'none';
-        }
-      }
-    }
-    
-    perfSystem.record('cullTime', performance.now() - cullStart);
-    perfSystem.end('culling');
+  // Wrapper functions for backward compatibility
+  function stepMovement(now, dt) {
+    PlayerMovement.stepMovement(now, dt);
   }
+  
+  function resolveSoftCollisions(px, py) {
+    return PlayerMovement.resolveSoftCollisions(px, py);
+  }
+
+  // Initialize viewport culling system (modularized)
+  const ViewportCulling = createViewportCullingSystem({
+    tileSize,
+    getWorldX: () => worldX,
+    getWorldY: () => worldY,
+    gameMap,
+    natureNodes,
+    perfSystem
+  });
+  debug('[Culling] Viewport culling system initialized');
+  
+  // Wrapper for backward compatibility
+  function cullEntities(now) {
+    ViewportCulling.cullEntities(now);
+  }
+  
+  const visibleNatureNodes = ViewportCulling.getVisibleNatureNodes();
 
   function frame(now) {
     try {
@@ -3759,7 +2854,7 @@ window.addEventListener('DOMContentLoaded', () => {
       try {
         stepMovement(nowPerf, frameDt);
         updatePlayerDom();
-        checkGrid17ExclusionZone(); // Check if player entered Grid 17 zone
+        if (Grid17Defense) Grid17Defense.checkGrid17ExclusionZone(); // Check if player entered Grid 17 zone
         guardCall(Harvesting, 'updateSwing');
         guardCall(Hands, 'update', nowPerf);
         guardCall(WeaponArcIndicator, 'update'); // Update weapon arc indicator
@@ -3979,11 +3074,17 @@ window.addEventListener('DOMContentLoaded', () => {
           }
         };
 
-          guardCall(ZombieSystem, 'updateZombies', frameDt, player, goldStash, nowPerf, onZombieDamage, onBuildingDamage);
-          // Pass viewport dimensions for render culling
-          const viewW = gameMap.clientWidth;
-          const viewH = gameMap.clientHeight;
-          guardCall(ZombieSystem, 'renderZombies', worldX, worldY, viewW, viewH);
+          // V2 API - pass context object
+          guardCall(ZombieSystem, 'updateZombies', frameDt, nowPerf, {
+            playerPos: player ? { x: player.x, y: player.y } : null,
+            stashPos: goldStash ? { x: goldStash.x, y: goldStash.y } : null,
+            getSlowTraps: () => buildings.filter(b => b.type === 'slowtrap'),
+            onAttackBuilding: onBuildingDamage,
+            onAttackPlayer: onZombieDamage
+          });
+          
+          // V2 API - pass camera object
+          guardCall(ZombieSystem, 'renderZombies', { worldX, worldY });
         }
       } catch (err) {
         error('[Frame] Zombie subsystem error:', err);
@@ -4071,6 +3172,17 @@ window.addEventListener('DOMContentLoaded', () => {
     // Notify wave system that new day/cycle has started
     if (WaveSystem) {
       guardCall(WaveSystem, 'onDayStart');
+      
+      // Auto-advance wave if enabled
+      if (waveAutoAdvance) {
+        const waveState = WaveSystem.getState();
+        if (waveState && waveState.canQueue) {
+          const success = WaveSystem.advanceWave();
+          if (success) {
+            debug('[Wave] Auto-advanced to next wave tier');
+          }
+        }
+      }
     }
   });
   
@@ -4622,203 +3734,22 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Zombie Placement System
-  let zombieSpawnMode = null; // null, 'player', or 'stash'
-  let zombieGhost = null;
-
-  function createZombieGhost(zombieClass) {
-    const ghost = document.createElement('div');
-    ghost.id = 'zombie-ghost';
-    ghost.style.position = 'absolute';
-    ghost.style.width = '42px'; // Match actual zombie size (ZOMBIE_SIZE = 42)
-    ghost.style.height = '42px';
-    ghost.style.pointerEvents = 'none';
-    ghost.style.zIndex = '99'; // Above everything
-    ghost.style.opacity = '0.7';
-    const borderColor = zombieClass === 'player' ? '#ffff00' : (zombieClass === 'horde' ? '#ff00ff' : '#00ffff');
-    ghost.style.border = '3px solid ' + borderColor; // Yellow for player, magenta for horde, cyan for stash
-    ghost.style.borderRadius = '50%';
-    ghost.style.backgroundColor = 'rgba(0, 0, 0, 0.3)';
-    // Show correct tier: T2 for player, T3 for horde, T1 for stash
-    const tier = zombieClass === 'player' ? 2 : (zombieClass === 'horde' ? 3 : 1);
-    ghost.style.backgroundImage = `url('assets/zombies/green/zombie-green-t${tier}-base.svg')`;
-    ghost.style.backgroundSize = '100% 100%'; // Fill container exactly
-    ghost.style.backgroundRepeat = 'no-repeat';
-    ghost.style.backgroundPosition = 'center';
-    ghost.style.display = 'none';
-    ghost.style.boxShadow = '0 0 20px ' + borderColor;
-    
-    // Add label with tier info
-    const label = document.createElement('div');
-    const className = zombieClass === 'player' ? 'PLAYER' : (zombieClass === 'horde' ? 'HORDE (10x)' : 'STASH');
-    label.textContent = `${className} ZOMBIE (T${tier})`;
-    label.style.position = 'absolute';
-    label.style.bottom = '-20px';
-    label.style.left = '50%';
-    label.style.transform = 'translateX(-50%)';
-    label.style.whiteSpace = 'nowrap';
-    label.style.color = borderColor;
-    label.style.fontWeight = 'bold';
-    label.style.fontSize = '12px';
-    label.style.textShadow = '0 0 4px #000';
-    ghost.appendChild(label);
-    
-    gameMap.appendChild(ghost);
-    return ghost;
-  }
-
-  function startZombieSpawnMode(zombieClass) {
-    // Exit any existing spawn mode
-    if (zombieSpawnMode) {
-      endZombieSpawnMode();
-    }
-    
-    zombieSpawnMode = zombieClass;
-    zombieGhost = createZombieGhost(zombieClass);
-    
-    // Activate button
-    if (zombieClass === 'player' && btnSpawnBaseZombie) {
-      btnSpawnBaseZombie.classList.add('active');
-    } else if (zombieClass === 'stash' && btnSpawnStashZombie) {
-      btnSpawnStashZombie.classList.add('active');
-    } else if (zombieClass === 'horde' && btnSpawnZombieHorde) {
-      btnSpawnZombieHorde.classList.add('active');
-    }
-    
-    debug(`[Zombie] Spawn mode activated: ${zombieClass}`);
-  }
-
-  function endZombieSpawnMode() {
-    if (zombieGhost && zombieGhost.parentElement) {
-      zombieGhost.parentElement.removeChild(zombieGhost);
-    }
-    zombieGhost = null;
-    
-    // Deactivate buttons
-    if (btnSpawnBaseZombie) btnSpawnBaseZombie.classList.remove('active');
-    if (btnSpawnStashZombie) btnSpawnStashZombie.classList.remove('active');
-    const btnSpawnZombieHorde = document.getElementById('btn-spawn-zombie-horde');
-    if (btnSpawnZombieHorde) btnSpawnZombieHorde.classList.remove('active');
-    
-    if (zombieSpawnMode) {
-      debug(`[Zombie] Spawn mode deactivated: ${zombieSpawnMode}`);
-    }
-    zombieSpawnMode = null;
-  }
-
-  function updateZombieGhost(e) {
-    if (!zombieSpawnMode || !zombieGhost) return;
-    
-    const rect = gameMap.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-    
-    zombieGhost.style.display = 'block';
-    zombieGhost.style.left = `${mouseX - 21}px`; // Center 42px ghost (42/2 = 21)
-    zombieGhost.style.top = `${mouseY - 21}px`;
-  }
-
-  function spawnZombieAtMouse(e) {
-    if (!zombieSpawnMode || !ZombieSystem) return;
-    
-    const rect = gameMap.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-    
-    // Convert screen to world coordinates
-    const worldSpawnX = worldX + mouseX;
-    const worldSpawnY = worldY + mouseY;
-    
-    // Horde mode: spawn 10 zombies in a circle
-    if (zombieSpawnMode === 'horde') {
-      const hordeSize = 10;
-      const spawnRadius = tileSize * 3; // 3 tiles radius
-      const angleStep = (Math.PI * 2) / hordeSize;
-      
-      for (let i = 0; i < hordeSize; i++) {
-        const angle = i * angleStep;
-        const spawnX = worldSpawnX + Math.cos(angle) * spawnRadius;
-        const spawnY = worldSpawnY + Math.sin(angle) * spawnRadius;
-        
-        // Spawn T3 green stash-targeting zombies
-        const eid = ZombieSystem.spawnZombie(spawnX, spawnY, 'stash', 'green', 3);
-        if (LOGGER_DEV) {
-          debug(`[Horde] Spawned T3 stash zombie ${i + 1}/${hordeSize} at (${Math.round(spawnX)}, ${Math.round(spawnY)}) - eid=${eid}`);
-        }
-      }
-      
-      console.log(`[Horde] Spawned ${hordeSize} T3 green stash-targeting zombies at world (${worldSpawnX.toFixed(0)}, ${worldSpawnY.toFixed(0)})`);
-    } else {
-      // Single zombie spawn
-      // Player zombies: T2 green, Stash zombies: T1 green (default wave zombies)
-      const color = 'green';
-      const tier = zombieSpawnMode === 'player' ? 2 : 1;
-      const eid = ZombieSystem.spawnZombie(worldSpawnX, worldSpawnY, zombieSpawnMode, color, tier);
-      
-      const className = zombieSpawnMode === 'player' ? 'player zombie' : 'stash zombie';
-      console.log(`[Zombie] Spawned ${className} (T${tier} ${color}) at world (${worldSpawnX.toFixed(0)}, ${worldSpawnY.toFixed(0)}) - eid=${eid}`);
-    }
-    
-    // Rebuild collision hash to include the new zombie(s)
-    rebuildCollisionHash();
-    
-    // Optionally keep spawn mode active for continuous spawning
-    // endZombieSpawnMode(); // Uncomment to auto-exit after one spawn
-  }
-
-  // Wire up zombie spawn buttons
-  if (btnSpawnBaseZombie) {
-    btnSpawnBaseZombie.addEventListener('click', () => {
-      if (zombieSpawnMode === 'player') {
-        endZombieSpawnMode();
-      } else {
-        startZombieSpawnMode('player');
-      }
-    });
-  }
-
-  if (btnSpawnStashZombie) {
-    btnSpawnStashZombie.addEventListener('click', () => {
-      if (zombieSpawnMode === 'stash') {
-        endZombieSpawnMode();
-      } else {
-        startZombieSpawnMode('stash');
-      }
-    });
-  }
-
-  // Horde spawn button - activates horde spawn mode (LMB to spawn 10 T3 stash zombies)
-  const btnSpawnZombieHorde = document.getElementById('btn-spawn-zombie-horde');
-  if (btnSpawnZombieHorde) {
-    btnSpawnZombieHorde.addEventListener('click', () => {
-      if (zombieSpawnMode === 'horde') {
-        endZombieSpawnMode();
-      } else {
-        startZombieSpawnMode('horde');
-      }
-    });
-  }
-
-  // Mouse events for zombie spawning
-  if (gameMap) {
-    gameMap.addEventListener('mousemove', (e) => {
-      if (zombieSpawnMode) {
-        updateZombieGhost(e);
-        e.preventDefault();
-      }
-    });
-
-    gameMap.addEventListener('mousedown', (e) => {
-      if (zombieSpawnMode && e.button === 0) {
-        spawnZombieAtMouse(e);
-        e.preventDefault();
-        e.stopPropagation();
-      } else if (zombieSpawnMode && e.button === 2) {
-        // Right click to cancel
-        endZombieSpawnMode();
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    });
-  }
+  // Initialize admin zombie spawner system (modularized)
+  const AdminZombieSpawner = createAdminZombieSpawner({
+    tileSize,
+    gameMap,
+    getWorldX: () => worldX,
+    getWorldY: () => worldY,
+    ZombieSystem,
+    rebuildCollisionHash,
+    btnSpawnBaseZombie,
+    btnSpawnStashZombie,
+    LOGGER_DEV
+  });
+  AdminZombieSpawner.initializeHandlers();
+  debug('[Admin] Zombie spawner system initialized');
 });
+
+
+
+

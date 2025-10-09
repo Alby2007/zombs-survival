@@ -2,7 +2,7 @@
 // Based on Perfect example/obeslete/zombs-survival-main/game.js
 import { guard } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, HarvestableHits, HarvestableYieldKind, HarvestableYieldPerHit, SpriteEl } from './ecs.js';
-import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
+import { ZombieHealth, ZombieMaxHealth } from './zombie-system-v2.js';
 
 export function initHarvesting(ctx = {}) {
   const {

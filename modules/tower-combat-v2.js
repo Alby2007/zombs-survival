@@ -11,7 +11,7 @@
  */
 import { debug } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ecsCreateEntity, ecsDestroyEntity, SpriteEl, TypeKind, ColliderCoreR, TowerHeadEl, BuildingTier, BuildingYaw } from './ecs.js';
-import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
+import { ZombieHealth, ZombieMaxHealth } from './zombie-system-v2.js';
 import { getAllTowerCombatConfigs, getBuildingTierStats } from './buildings/index.js';
 import { invalidateECSCaches } from './ecs-enhanced.js';
 import { ObjectPool } from './object-pool.js';

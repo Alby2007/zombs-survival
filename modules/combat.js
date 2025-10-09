@@ -2,7 +2,7 @@
 // Handles damage, swing patterns, and target detection
 import { guard, debug } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind, SpriteEl } from './ecs.js';
-import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
+import { ZombieHealth, ZombieMaxHealth } from './zombie-system-v2.js';
 
 // Combat constants
 const COMBAT_THRESHOLDS = {

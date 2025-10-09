@@ -2,7 +2,7 @@
 // Creates and manages arrow projectiles fired by the player
 import { guard } from './logger-enhanced.js';
 import { Has, PositionX, PositionY, ColliderCoreR, TypeKind } from './ecs.js';
-import { ZombieHealth, ZombieMaxHealth } from './zombie-system.js';
+import { ZombieHealth, ZombieMaxHealth } from './zombie-system-v2.js';
 
 export function initArrowProjectile(ctx = {}) {
   const {
